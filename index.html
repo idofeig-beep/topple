@@ -521,21 +521,33 @@ function collapseSfx() {
 function ui(name = 'ui_click') { play(name, { vol: name === 'ui_hover' ? 0.25 : 0.5, verb: false }); }
 
 // continuous scrape while a block slides: a looped recording whose level and pitch follow the speed
+// the slide sound only plays while a held block actually slides, and stops the moment it doesn't
 function scrapeUpdate(speed, strain) {
   const ctx = AUDIO.ctx; if (!ctx || !AUDIO.buf.scrape1) return;
-  if (!AUDIO.scrape) {
+  speed = Math.min(2, speed || 0); strain = Math.min(1, strain || 0);
+  const moving = speed > 0.12;
+  const sc = AUDIO.scrape;
+  if (!moving) {
+    if (sc && !sc.stopping) {
+      sc.stopping = true; const t = ctx.currentTime;
+      sc.g.gain.cancelScheduledValues(t); sc.g.gain.setTargetAtTime(0, t, 0.03);
+      try { sc.s.stop(t + 0.15); } catch (e) { }
+      AUDIO.scrape = null;
+    }
+    return;
+  }
+  if (!sc) {
     const s = ctx.createBufferSource(); s.buffer = AUDIO.buf.scrape1; s.loop = true; s.loopStart = 0.15; s.loopEnd = 1.0;
     const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 0.7;
     const g = ctx.createGain(); g.gain.value = 0;
-    s.connect(f); f.connect(g); g.connect(AUDIO.sfx); s.start();
+    s.connect(f); f.connect(g); g.connect(AUDIO.sfx); s.start(ctx.currentTime, 0.15 + Math.random() * 0.5);
     AUDIO.scrape = { s, f, g };
   }
-  const sc = AUDIO.scrape, t = ctx.currentTime;
-  speed = Math.min(2, speed || 0); strain = Math.min(1, strain || 0);
-  const target = Math.min(0.55, speed * 0.9) * (0.6 + strain * 0.6);
-  sc.g.gain.setTargetAtTime(target, t, 0.04);
-  sc.s.playbackRate.setTargetAtTime(0.55 + Math.min(1, speed) * 0.5 - strain * 0.15, t, 0.05);
-  sc.f.frequency.setTargetAtTime(900 + speed * 1600 + strain * 500, t, 0.05);
+  const c = AUDIO.scrape, t = ctx.currentTime;
+  const target = Math.min(0.35, (speed - 0.12) * 0.5) * (0.7 + strain * 0.4);
+  c.g.gain.setTargetAtTime(target, t, 0.04);
+  c.s.playbackRate.setTargetAtTime(0.6 + Math.min(1, speed) * 0.45, t, 0.05);
+  c.f.frequency.setTargetAtTime(Math.min(4000, 900 + speed * 1200), t, 0.05);
 }
 
 function setAmbience(list) {
@@ -1783,7 +1795,7 @@ function frame(now) {
   G.t += dt;
   const P = G.P;
   if (P) {
-    if (G.mode === 'play') updatePlay(dt);
+    if (G.mode === 'play' && cur !== 'pause') updatePlay(dt); else scrapeUpdate(0, 0);
     // physics (the opponent's turn online is driven by their stream instead)
     const remoteTurn = G.mode === 'play' && G.kind === 'online' && G.players[G.turn].kind === 'remote' && G.phase !== 'over';
     if (remoteTurn) applyRemote(dt);
@@ -1850,7 +1862,7 @@ function updatePlay(dt) {
   }
   // scrape sound for the held block
   const held = P.grab ? P.grab.b : null;
-  if (held) { const v = held.body.linvel(); scrapeUpdate(Math.hypot(v.x, v.z), P.grab.force || 0); } else scrapeUpdate(0, 0);
+  if (held && G.phase === 'turn') { const v = held.body.linvel(); scrapeUpdate(Math.hypot(v.x, v.z), P.grab.force || 0); } else scrapeUpdate(0, 0);
 
   if (G.phase === 'turn') {
     if (p.kind === 'bot') {
