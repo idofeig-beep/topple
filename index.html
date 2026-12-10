@@ -99,6 +99,19 @@ kbd{font:700 12.5px Manrope;padding:5px 9px;border-radius:7px;background:rgba(25
 #loading{align-items:center;justify-content:center;flex-direction:column;gap:18px;background:#0b0c10;z-index:20}
 #loading .bar{width:260px;height:4px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden}
 #loading .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#b98c5a,#e6c79a);transition:width .25s}
+#afbox{position:fixed;width:86px;height:86px;margin:-43px 0 0 -43px;border:1.5px solid #ffd60a;border-radius:2px;pointer-events:none;z-index:25;opacity:0;box-shadow:0 0 0 .5px rgba(0,0,0,.25),inset 0 0 0 .5px rgba(0,0,0,.2)}
+#afbox i{position:absolute;background:#ffd60a}
+#afbox i:nth-child(1){left:50%;top:-1px;width:1.5px;height:7px;margin-left:-.75px}
+#afbox i:nth-child(2){left:50%;bottom:-1px;width:1.5px;height:7px;margin-left:-.75px}
+#afbox i:nth-child(3){top:50%;left:-1px;height:1.5px;width:7px;margin-top:-.75px}
+#afbox i:nth-child(4){top:50%;right:-1px;height:1.5px;width:7px;margin-top:-.75px}
+#afbox span{position:absolute;left:50%;top:-24px;transform:translateX(-50%);white-space:nowrap;background:#ffd60a;color:#1a1400;font:700 10.5px/1 Manrope,system-ui,sans-serif;letter-spacing:.06em;padding:3px 6px;border-radius:3px}
+#afbox span:empty{display:none}
+#afbox.auto{width:150px;height:150px;margin:-75px 0 0 -75px}
+#afbox.go{animation:afIn .5s cubic-bezier(.2,.9,.3,1) forwards}
+#afbox.go.dim{animation:afIn .5s cubic-bezier(.2,.9,.3,1) forwards,afDim .6s ease forwards}
+@keyframes afIn{0%{opacity:0;transform:scale(1.55)}35%{opacity:1;transform:scale(.96)}55%{transform:scale(1.03)}70%{opacity:.55}82%{opacity:1}100%{opacity:1;transform:scale(1)}}
+@keyframes afDim{to{opacity:0}}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%) translateY(20px);padding:12px 20px;border-radius:12px;background:var(--glass2);border:1px solid var(--line);opacity:0;transition:all .3s;z-index:30;font-weight:700;pointer-events:none}
 #toast.on{opacity:1;transform:translateX(-50%)}
 input[type=range]{width:100%;accent-color:var(--acc)}
@@ -219,7 +232,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <div class="top"><div class="chip" id="chipA"><span class="dot"></span><span id="nameA">You</span></div><span class="lvl" id="lvl">18 levels</span><div class="chip" id="chipB"><span class="dot"></span><span id="nameB">Bot</span></div></div>
   <div id="status"></div>
   <button class="icon" id="pausebtn" aria-label="Pause"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
-  <div id="hint"><span><b>Hold left click</b> on a block, drag along it to pull or push</span><span class="sep"></span><span><b>Right drag</b> look around</span><span class="sep"></span><span><b>W / S</b> up and down</span><span class="sep"></span><span><b>Scroll</b> zoom</span></div>
+  <div id="hint"><span><b>Hold left click</b> on a block, drag along it to pull or push</span><span class="sep"></span><span><b>Right drag</b> look around</span><span class="sep"></span><span><b>W / S</b> up and down</span><span class="sep"></span><span><b>Q</b> focus</span><span class="sep"></span><span><b>Scroll</b> zoom</span></div>
 </div>
 <svg id="strain" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="5"/><circle id="strainArc" cx="32" cy="32" r="24" fill="none" stroke="#e6c79a" stroke-width="5" stroke-linecap="round" stroke-dasharray="150.8" stroke-dashoffset="150.8" transform="rotate(-90 32 32)"/></svg>
 <div id="banner"></div>
@@ -534,6 +547,7 @@ function clack(force, pan = 0, onTable = false) {
   const now = performance.now();
   if (now - AUDIO.lastHit < 12) return;
   AUDIO.lastHit = now;
+  if (onTable) waterKick(force / 160);
   const v = Math.min(0.8, Math.pow(force / 140, 0.7));
   if (v < 0.04) return;
   if (onTable && force > 60) play(pick('thud', 6), { vol: v * 0.9, rate: 0.95 + Math.random() * 0.15, pan });
@@ -779,7 +793,7 @@ function createRenderer(canvas) {
   S.setQuality = q => { S.quality = q; renderer.shadowMap.enabled = true; S.buildComposer(); if (S.onQuality) S.onQuality(); };
   S.resize = () => S.buildComposer();
   S.render = t => {
-    if (S.passes.bokeh) S.passes.bokeh.uniforms.focus.value = S.focus;
+    if (S.passes.bokeh) { const u = S.passes.bokeh.uniforms; u.focus.value = S.focus; u.aperture.value = 0.0009 + 0.0016 * (S.dof || 0); u.maxblur.value = 0.005 + 0.004 * (S.dof || 0); }
     S.passes.grade.uniforms.uTime.value = t % 100;
     S.composer.render();
   };
@@ -795,6 +809,13 @@ const M = {
 function mesh(geo, mat, x = 0, y = 0, z = 0, { cast = true, recv = true, ry = 0, rx = 0, rz = 0 } = {}) {
   const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
   m.castShadow = cast; m.receiveShadow = recv; return m;
+}
+// a cylinder from point a to point b (for lamp arms, frames, etc.)
+function rod(a, b, r, mat, seg = 12) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A);
+  const m = mesh(new THREE.CylinderGeometry(r, r, d.length(), seg), mat);
+  m.position.copy(A).add(B).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  return m;
 }
 const box = (w, h, d, r = 0) => (r ? new RoundedBoxGeometry(w, h, d, 2, r) : new THREE.BoxGeometry(w, h, d));
 
@@ -892,7 +913,7 @@ function chair(root, z, color = '#3b2d24', facing = 1, cushion = '#8a8f96') {
   g.add(mesh(box(11, 0.8, 10, 0.3), m, 0, -6.4, 0));
   g.add(mesh(box(10.2, 1.4, 9.2, 0.6), cm, 0, -5.4, 0));
   for (const sx of [-1, 1]) {
-    g.add(mesh(box(0.9, 16, 0.9, 0.2), m, sx * 4.9, -7, 4.5 * facing));
+    g.add(mesh(box(0.9, 19.6, 0.9, 0.2), m, sx * 4.9, -5.2, 4.5 * facing));
     g.add(mesh(box(0.9, 8.6, 0.9, 0.2), m, sx * 4.9, -10.7, -4.4 * facing));
   }
   for (let i = 0; i < 3; i++) g.add(mesh(box(9.8, 1.1, 0.6, 0.25), m, 0, -1.5 + i * 2.6, 4.5 * facing));
@@ -974,11 +995,18 @@ const MAPS = [
       const lampM = M.std('#1d1f22', { roughness: 0.35, metalness: 0.7 });
       const lamp = new THREE.Group();
       lamp.add(mesh(new THREE.CylinderGeometry(1.6, 1.8, 0.4, 32), lampM, 0, 0.2, 0));
-      lamp.add(mesh(new THREE.CylinderGeometry(0.15, 0.15, 7, 12), lampM, 0, 3.6, 0, { rz: 0.35 }));
-      lamp.add(mesh(new THREE.CylinderGeometry(0.15, 0.15, 6, 12), lampM, -2.2, 8.6, 0, { rz: -1.0 }));
-      const shade = mesh(new THREE.ConeGeometry(1.8, 2.6, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x1d1f22, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide }), 0.6, 10.6, 0, { rz: 0.9 });
-      const deskBulb = M.glow('#ffe2b0', 6); lamp.add(shade, mesh(new THREE.SphereGeometry(0.55, 16, 12), deskBulb, 0.2, 10.2, 0, { cast: false }));
-      const pl = new THREE.PointLight('#ffd8a0', 45, 90, 1.1); pl.position.set(0.2, 9.6, 0); lamp.add(pl);
+      // a proper articulated arm: base -> elbow -> head, every part joined
+      const B0 = [0, 0.4, 0], E = [2.3, 6.6, 0], H = [-1.7, 10.4, 0];
+      lamp.add(mesh(new THREE.CylinderGeometry(0.45, 0.55, 0.6, 16), lampM, 0, 0.7, 0));
+      lamp.add(rod(B0, E, 0.16, lampM), rod(E, H, 0.16, lampM));
+      for (const j of [E, H]) lamp.add(mesh(new THREE.SphereGeometry(0.34, 16, 12), M.std('#8c7a5a', { metalness: 0.8, roughness: 0.3 }), ...j));
+      lamp.add(mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.5, 14), lampM, 0, 0.55, 0));
+      const dir = new THREE.Vector3(-0.5, -1, 0).normalize(), hv = new THREE.Vector3(...H);
+      const shade = mesh(new THREE.ConeGeometry(1.8, 2.6, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x1d1f22, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide }));
+      shade.position.copy(hv).addScaledVector(dir, 1.25); shade.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().negate());
+      const bp = hv.clone().addScaledVector(dir, 1.7);
+      const deskBulb = M.glow('#ffe2b0', 6); lamp.add(shade, mesh(new THREE.SphereGeometry(0.55, 16, 12), deskBulb, bp.x, bp.y, bp.z, { cast: false }));
+      const pl = new THREE.PointLight('#ffd8a0', 45, 90, 1.1); pl.position.copy(hv).addScaledVector(dir, 2.4); lamp.add(pl);
       lamp.position.set(10.5, 0, -6.5); lamp.rotation.y = 2.4; lamp.scale.setScalar(0.85); root.add(lamp);
       clickLamp(S, lamp, [[pl, 45]], [[deskBulb, 6]], true, 'Desk lamp');
       // mug, notebook, pen
@@ -1263,8 +1291,7 @@ const MAPS = [
         root.add(fl, l); torches.push(fl, l);
       }
       // drink on the table
-      root.add(mesh(new THREE.CylinderGeometry(1.2, 0.9, 4.5, 24), new THREE.MeshPhysicalMaterial({ color: 0xffd0a0, transmission: 0.6, roughness: 0.1, thickness: 1, transparent: true, opacity: 0.85 }), 9, 2.25, 4));
-      root.add(mesh(new THREE.TorusGeometry(0.9, 0.18, 8, 24), M.std('#ffcf3a'), 9.6, 4.7, 4, { rx: 0.4 }));
+      glassCup(root, 9, 4);
       table(root, { top: '#c79a6a', top2: '#9c7248', legs: '#5d4128', kind: 'rough' });
       chair(root, -21, '#efe7d8', -1, '#3e8fa3'); chair(root, 21, '#efe7d8', 1, '#3e8fa3');
       return {
@@ -1314,12 +1341,115 @@ function palm(root, x, z, s) {
   }
   g.position.set(x, -16, z); g.scale.setScalar(s); root.add(g); SWAY.push([g, 0.025, hash(x, z) * 6]);
 }
+// ---------- mugs with real water ----------
+// one shared clock + a "kick" that sends rings across every cup when blocks slam the table
+const WATER = { t: { value: 0 }, kick: { value: 0 }, kickT: { value: -10 }, mats: [] };
+function waterKick(s) { const k = Math.min(1, s); if (k < 0.08) return; WATER.kick.value = Math.min(1.2, WATER.kick.value * Math.max(0, 1 - (WATER.t.value - WATER.kickT.value) * 0.6) + k); WATER.kickT.value = WATER.t.value; }
+// surface height in the mug's own units (inner radius ~1.33); used for both position and normals
+const WATER_H = `
+  float wH(vec2 p, float t, float ph){
+    float r = length(p);
+    // slow slosh: the whole surface tilts back and forth like a cup that was just set down
+    float a = t * 0.23 + ph;
+    vec2 d = vec2(cos(a), sin(a));
+    float h = dot(p, d) * 0.018 * sin(t * 1.9 + ph * 3.0) + dot(p, vec2(-d.y, d.x)) * 0.011 * sin(t * 1.37 + ph);
+    // fine wind/breath ripples crossing in three directions
+    h += sin(dot(p, vec2(9.0, 3.1)) + t * 2.6 + ph) * 0.0035;
+    h += sin(dot(p, vec2(-4.2, 8.3)) + t * 3.1 + ph * 2.0) * 0.003;
+    h += sin(dot(p, vec2(-7.5, -6.0)) - t * 2.2) * 0.0025;
+    // standing ring that bounces off the wall
+    h += cos(r * 7.0 - t * 1.4 + ph) * 0.0028 * smoothstep(0.2, 1.3, r);
+    // impact rings from the table
+    float age = t - wKickT;
+    float front = age * 2.6;
+    h += wKick * exp(-age * 1.1) * sin((r - front) * 11.0) * exp(-pow((r - front) * 2.2, 2.0)) * 0.05;
+    h += wKick * exp(-age * 1.6) * dot(p, d) * 0.03 * sin(age * 9.0);
+    // meniscus: water creeps up the wall a touch
+    h += pow(smoothstep(1.05, 1.34, r), 3.0) * 0.035;
+    return h;
+  }`;
+function waterMaterial(ph) {
+  const mat = new THREE.MeshPhysicalMaterial({ color: hex('#3c5a63'), roughness: 0.03, metalness: 0, ior: 1.333, specularIntensity: 1, envMapIntensity: 2.2, transparent: true, depthWrite: false, side: THREE.FrontSide });
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.wT = WATER.t; sh.uniforms.wKick = WATER.kick; sh.uniforms.wKickT = WATER.kickT; sh.uniforms.wPh = { value: ph };
+    sh.vertexShader = 'uniform float wT, wKick, wKickT, wPh; varying float vR;\n' + WATER_H + '\n' + sh.vertexShader
+      .replace('#include <beginnormal_vertex>', `
+        float e = 0.03, h0 = wH(position.xz, wT, wPh);
+        vec3 objectNormal = normalize(vec3(-(wH(position.xz + vec2(e, 0.0), wT, wPh) - h0) / e, 1.0, -(wH(position.xz + vec2(0.0, e), wT, wPh) - h0) / e));`)
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, position.y + h0, position.z); vR = length(position.xz);');
+    // fresnel alpha: from above you see through to the bottom, at a low angle it turns into a mirror
+    sh.fragmentShader = 'varying float vR;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+      float fr = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.0);
+      vec3 spec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+      float a = clamp(0.42 + fr * 0.55 + dot(spec, vec3(0.3, 0.55, 0.15)) * 0.9, 0.0, 0.97);
+      float rim = smoothstep(1.24, 1.33, vR);
+      gl_FragColor = vec4(outgoingLight + vec3(0.9, 0.95, 1.0) * rim * 0.35, max(a, rim * 0.9));`);
+  };
+  WATER.mats.push(mat);
+  return mat;
+}
+// polar grid in XZ so the surface bends smoothly all the way to the rim
+function waterDisc(R, rings = 22, segs = 72) {
+  const pos = [0, 0, 0], idx = [];
+  for (let i = 1; i <= rings; i++) { const r = R * Math.pow(i / rings, 0.85); for (let j = 0; j < segs; j++) { const a = j / segs * Math.PI * 2; pos.push(Math.cos(a) * r, 0, Math.sin(a) * r); } }
+  for (let j = 0; j < segs; j++) idx.push(0, 1 + (j + 1) % segs, 1 + j);
+  for (let i = 1; i < rings; i++) { const a0 = 1 + (i - 1) * segs, a1 = 1 + i * segs; for (let j = 0; j < segs; j++) { const j1 = (j + 1) % segs; idx.push(a0 + j, a0 + j1, a1 + j, a0 + j1, a1 + j1, a1 + j); } }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, k) => k % 3 === 1 ? 1 : 0), 3)); g.setIndex(idx);
+  return g;
+}
+// soft moving light lines on the bottom of the cup, the way light dances under real water
+function causticMaterial(ph) {
+  return new THREE.ShaderMaterial({
+    uniforms: { wT: WATER.t, wPh: { value: ph } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: 'varying vec2 vP; void main(){ vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform float wT, wPh; varying vec2 vP;
+      float c(vec2 p, float t){ float v = 0.0; for (int i = 0; i < 3; i++) { float fi = float(i); p += vec2(sin(p.y * 1.7 + t * 0.9 + fi), cos(p.x * 1.5 - t * 0.8 + fi * 1.3)) * 0.45; v += abs(sin(p.x * 2.1 + p.y * 1.3 + t * 0.7)); } return v / 3.0; }
+      void main(){ float t = wT + wPh * 5.0; float v = pow(1.0 - c(vP * 2.2, t * 0.8), 5.0); float fade = 1.0 - smoothstep(0.75, 1.2, length(vP));
+        gl_FragColor = vec4(vec3(1.0, 0.97, 0.9) * v * 0.11 * fade, 1.0); }`,
+  });
+}
+// a tall drinking glass with ice water, a lemon wheel on the rim and a straw
+function glassCup(root, x, z) {
+  const g = new THREE.Group();
+  const glassM = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.22, envMapIntensity: 1.8, clearcoat: 1, depthWrite: false, side: THREE.DoubleSide });
+  const prof = [[0, 0], [0.86, 0], [0.92, 0.05], [0.95, 0.4], [1.22, 4.4], [1.2, 4.48], [1.14, 4.45], [0.87, 0.5], [0.8, 0.42], [0, 0.42]].map(([a, b]) => new THREE.Vector2(a, b));
+  const shell = mesh(new THREE.LatheGeometry(prof, 48), glassM, 0, 0, 0, { cast: false }); shell.renderOrder = 3; g.add(shell);
+  // thick glass base catches light
+  g.add(mesh(new THREE.CylinderGeometry(0.84, 0.88, 0.4, 32), new THREE.MeshPhysicalMaterial({ color: 0xdff2ff, roughness: 0.05, transparent: true, opacity: 0.45, depthWrite: false }), 0, 0.22, 0, { cast: false }));
+  const lvl = 3.4, rTop = 0.87 + (1.14 - 0.87) * (lvl - 0.5) / 3.95;
+  const bodyM = new THREE.MeshStandardMaterial({ color: hex('#bfe3ea'), roughness: 0.1, transparent: true, opacity: 0.18, depthWrite: false });
+  const vol = new THREE.Mesh(new THREE.CylinderGeometry(rTop - 0.01, 0.86, lvl - 0.43, 40), bodyM); vol.position.y = 0.43 + (lvl - 0.43) / 2; vol.renderOrder = 1; g.add(vol);
+  const ph = hash(x, z) * 6.28;
+  const water = new THREE.Mesh(waterDisc(1.345), waterMaterial(ph)); water.scale.setScalar(rTop / 1.33); water.position.y = lvl; water.renderOrder = 2; g.add(water);
+  // ice cubes bob on the surface
+  const iceM = new THREE.MeshPhysicalMaterial({ color: 0xeaf6ff, roughness: 0.15, transparent: true, opacity: 0.55, depthWrite: false, clearcoat: 1 });
+  const ice = [];
+  for (let i = 0; i < 3; i++) { const c = mesh(box(0.55, 0.5, 0.55, 0.1), iceM, Math.cos(i * 2.1 + ph) * 0.45, lvl - 0.08, Math.sin(i * 2.1 + ph) * 0.45, { cast: false }); c.rotation.set(0.3 * i, i, 0.2); c.renderOrder = 2; g.add(c); ice.push([c, i]); }
+  // lemon wheel slotted on the rim
+  const lem = new THREE.Group();
+  lem.add(mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.12, 24), M.std('#ffd83a', { roughness: 0.5 }), 0, 0, 0, { rx: Math.PI / 2 }));
+  lem.add(mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.13, 24), M.std('#fff0a6', { roughness: 0.6 }), 0, 0, 0, { rx: Math.PI / 2, cast: false }));
+  lem.position.set(1.18, 4.1, 0); g.add(lem);
+  // straw
+  g.add(rod([-0.35, 0.5, 0.1], [-0.75, 5.6, 0.35], 0.09, M.std('#e8453c', { roughness: 0.4 })));
+  g.position.set(x, 0, z); g.scale.setScalar(0.85); root.add(g);
+  ANIM.push(t => { for (const [c, i] of ice) { c.position.y = lvl - 0.08 + Math.sin(t * 1.3 + i * 2 + ph) * 0.03; c.rotation.y = i + Math.sin(t * 0.4 + i) * 0.25; } });
+}
 function mug(root, x, z, color) {
   const g = new THREE.Group();
-  const m = new THREE.MeshPhysicalMaterial({ color: hex(color), roughness: 0.25, clearcoat: 0.6 });
-  g.add(mesh(new THREE.CylinderGeometry(1.5, 1.4, 3.6, 32), m, 0, 1.8, 0));
-  g.add(mesh(new THREE.TorusGeometry(0.85, 0.22, 10, 24), m, 1.6, 2, 0));
-  g.add(mesh(new THREE.CircleGeometry(1.32, 32), M.std('#3a2214', { roughness: 0.15 }), 0, 3.35, 0, { rx: -Math.PI / 2, cast: false }));
+  const m = new THREE.MeshPhysicalMaterial({ color: hex(color), roughness: 0.25, clearcoat: 0.6, side: THREE.DoubleSide });
+  // one lathe for the whole body: outside wall, rounded lip, inside wall and floor, so you can see into it
+  const prof = [[0, 0], [1.3, 0], [1.38, 0.03], [1.41, 0.12], [1.5, 3.45], [1.5, 3.55], [1.46, 3.61], [1.4, 3.62], [1.35, 3.57], [1.33, 3.4], [1.22, 0.42], [1.17, 0.33], [1.05, 0.3], [0, 0.3]].map(([a, b]) => new THREE.Vector2(a, b));
+  const body = mesh(new THREE.LatheGeometry(prof, 64), m, 0, 0, 0); g.add(body);
+  // handle: half a torus that sinks into the wall instead of poking through it
+  g.add(mesh(new THREE.TorusGeometry(0.85, 0.22, 12, 28, Math.PI), m, 1.42, 1.95, 0, { rz: -Math.PI / 2 }));
+  const ph = hash(x, z) * 6.28, lvl = 2.95;
+  const water = new THREE.Mesh(waterDisc(1.345), waterMaterial(ph)); water.position.y = lvl; water.renderOrder = 2; g.add(water);
+  // the body of the water: tints the walls and floor under the surface so you see a real waterline
+  const bodyM = new THREE.MeshStandardMaterial({ color: hex('#3f6b77'), roughness: 0.2, transparent: true, opacity: 0.38, depthWrite: false, side: THREE.BackSide });
+  const vol = new THREE.Mesh(new THREE.CylinderGeometry(1.29, 1.175, lvl - 0.45, 64, 1, false), bodyM); vol.position.y = 0.45 + (lvl - 0.45) / 2; vol.renderOrder = 1; g.add(vol);
+  const ca = new THREE.Mesh(new THREE.CircleGeometry(1.18, 40), causticMaterial(ph)); ca.rotation.x = -Math.PI / 2; ca.position.y = 0.305; ca.renderOrder = 1; g.add(ca);
   g.position.set(x, 0, z); g.scale.setScalar(0.6); root.add(g);
 }
 
@@ -1331,13 +1461,14 @@ function buildMap(S, id) {
   }
   if (S.scene.environment) S.scene.environment.dispose();
   const root = new THREE.Group(); S.mapRoot = root; S.scene.add(root);
-  SWAY = []; BLINK = []; S.clickables = []; S.lamps = []; AUDIO.muted = {};
+  SWAY = []; BLINK = []; ANIM = []; S.clickables = []; S.lamps = []; AUDIO.muted = {}; WATER.mats = [];
   const api = def.build(S, root) || {};
   const ex = EXTRAS[def.id] ? EXTRAS[def.id](S, root) : null;
   const clk = tableClock(S, root, ...(CLOCK_SPOT[def.id] || [7, -6]));
   let lastT = null;
   S.mapUpdate = t => {
     const dt = lastT == null ? 0 : Math.min(0.1, t - lastT); lastT = t;
+    WATER.t.value = t; for (const f of ANIM) f(t);
     if (api.update) api.update(t);
     if (ex) ex(t, dt);
     clk();
@@ -1350,7 +1481,7 @@ function buildMap(S, id) {
 }
 
 // ---------- living details + clickable lamps ----------
-let SWAY = [], BLINK = [];
+let SWAY = [], BLINK = [], ANIM = [];
 // lights: [[light, onIntensity]], glows: [[material, onEmissive]]
 function clickLamp(S, group, lights, glows, on, name) {
   const L = {
@@ -1581,7 +1712,7 @@ const EXTRAS = {
 };
 
 // a small alarm clock on every table; click it to stop or start the ticking
-const CLOCK_SPOT = { office: [7.5, -7, -0.5], garden: [-7.5, -6, 0.5], cabin: [-8.5, -2, 0.7], rooftop: [-7.5, -6, 0.4], beach: [7.5, -6.5, -0.4] };
+const CLOCK_SPOT = { office: [7.5, -7, -0.5], garden: [7.5, -5.5, -0.5], cabin: [-8, 2.8, 0.7], rooftop: [-7.5, -6, 0.4], beach: [7.5, -6.5, -0.4] };
 function tableClock(S, root, x, z, ry = 0) {
   const g = new THREE.Group();
   const body = new THREE.MeshPhysicalMaterial({ color: 0xb23a2c, roughness: 0.35, metalness: 0.3, clearcoat: 0.8 });
@@ -1969,6 +2100,7 @@ cv.addEventListener('wheel', e => { if (e.shiftKey) cam.T.ty += e.deltaY * 0.004
 const keys = {};
 addEventListener('keydown', e => {
   keys[e.code] = true;
+  if (e.code === 'KeyQ' && !e.repeat && !(e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) tapFocus();
   if (e.code === 'Escape') { if (G.mode === 'play') togglePause(); else if (cur === 'rules' || cur === 'settings') show(back || 'menu'); }
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
@@ -2015,6 +2147,7 @@ function endGrab() { ghost.visible = false; rail.visible = false; G.P.setGrab(nu
 // ---------------- turns ----------------
 function isMyTurn() { const p = G.players[G.turn]; return p && p.kind === 'human'; }
 function startGame({ mode, seed, first = 0, names }) {
+  FOC.lock = null;
   G.mode = 'play'; G.kind = mode; G.turns = 0; G.first = first; G.endShown = false;
   newTower(seed);
   if (mode === 'bot') G.players = [{ name: 'You', kind: 'human', side: 1 }, { name: BOTS[G.botLevel].name + ' Bot', kind: 'bot', side: -1 }];
@@ -2058,11 +2191,11 @@ function beginLift(b) {
   const t = b.body.translation(), q = b.body.rotation();
   b.body.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
   b.col.setCollisionGroups(0); // the hand carries it clear of the tower
-  G.lift = { b, free, from: new THREE.Vector3(t.x, t.y, t.z), q0: new THREE.Quaternion(q.x, q.y, q.z, q.w), t: 0, off: G.P.findOff(free.level, 0) ?? 0, along: 0, pos: new THREE.Vector3(t.x, t.y, t.z), quat: new THREE.Quaternion(q.x, q.y, q.z, q.w) };
+  G.lift = { b, free, from: new THREE.Vector3(t.x, t.y, t.z), q0: new THREE.Quaternion(q.x, q.y, q.z, q.w), t: 0, off: slotOff(free.slots.includes(1) ? 1 : (free.slots[0] ?? 1)), along: 0, pos: new THREE.Vector3(t.x, t.y, t.z), quat: new THREE.Quaternion(q.x, q.y, q.z, q.w) };
   G.phase = 'lift'; G.phaseT = 0;
   play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.1, rate: 0.85 });
   if (isMyTurn()) { G.hintShown++; store.set('hinted', G.hintShown); }
-  $('status').textContent = isMyTurn() ? 'Move it anywhere on top, then click to set it down' : '';
+  $('status').textContent = isMyTurn() ? 'Point at an empty spot, or at a top block to stack on it, then click' : '';
 }
 function slotWorld(level, off, b, along = 0) {
   const pose = G.P.placePose(level, off, along, b.hy);
@@ -2093,18 +2226,25 @@ function updateLift(dt) {
     // choose a free slot: humans by pointing, bots after a moment
     const p = G.players[G.turn];
     if (p.kind === 'human') {
-      // free placement: anywhere on top that doesn't overlap another block (gently snaps to the classic spots)
-      const hit = rayPlane(hover.y);
-      if (hit) {
-        G.P.placing = b; const c = G.P.centerAt(L.free.level);
-        const xLevel = axisOf(L.free.level) === 'x';
-        let across = xLevel ? hit.z - c.z : hit.x - c.x;
-        const along = xLevel ? hit.x - c.x : hit.z - c.z;
-        for (const s of [0, 1, 2]) if (Math.abs(across - slotOff(s)) < 0.06) across = slotOff(s);
-        const o = G.P.findOff(L.free.level, across); G.P.placing = null;
-        if (o !== null) L.off = o;
-        L.along = Math.max(-0.4, Math.min(0.4, along));
+      // classic slots only. Point at an empty spot in the top row to fill it, or point at a block in
+      // the top row to start a new row on top of it (the row under it doesn't have to be full).
+      const P = G.P; P.placing = b;
+      const t = P.topLevel(), full = P.levelFull(t);
+      const rowBlocks = full ? [] : P.blocks.filter(o => !o.out && o.level === t && o !== b);
+      ray.setFromCamera(G.mouse, S.camera);
+      const onBlock = rowBlocks.length ? ray.intersectObjects(rowBlocks.map(o => o.mesh), false)[0] : null;
+      const freeHere = full ? [] : [0, 1, 2].filter(k => { const o = P.findOff(t, slotOff(k)); return o !== null && Math.abs(o - slotOff(k)) < 0.01; });
+      let level, choices, pt;
+      if (full || onBlock || !freeHere.length) { level = t + 1; choices = [0, 1, 2]; pt = onBlock ? onBlock.point : rayPlane(towerTop()); }
+      else { level = t; choices = freeHere; pt = rayPlane(towerTop()); }
+      if (pt) {
+        const c = P.centerAt(level), across = axisOf(level) === 'x' ? pt.z - c.z : pt.x - c.x;
+        let best = choices[0], bd = 1e9;
+        for (const k of choices) { const d = Math.abs(across - slotOff(k)); if (d < bd) { bd = d; best = k; } }
+        if (L.free.level !== level || L.off !== slotOff(best)) play('tick1', { vol: 0.05, rate: 1.4 });
+        L.free = { level, slots: choices }; L.off = slotOff(best);
       }
+      L.along = 0; P.placing = null;
       if (G.phaseT > 15) drop();
     } else if (p.kind === 'bot') {
       if (L.botOff == null) { G.P.placing = b; L.botOff = G.P.findOff(L.free.level, slotOff(G.bot.chooseSlot(L.free))) ?? L.off; G.P.placing = null; }
@@ -2322,7 +2462,7 @@ function updateCamera(dt) {
     if (keys.KeyA || keys.ArrowLeft) T.theta += dt * 1.2;
     if (keys.KeyD || keys.ArrowRight) T.theta -= dt * 1.2;
     if (keys.KeyW || keys.ArrowUp || keys.KeyE) T.ty += dt * 2.4;
-    if (keys.KeyS || keys.ArrowDown || keys.KeyQ) T.ty -= dt * 2.4;
+    if (keys.KeyS || keys.ArrowDown) T.ty -= dt * 2.4;
     T.ty = clamp(T.ty, 0.05, (G.P ? towerTop() : 5) + 1.5);
     if (G.phase === 'collapse') { T.r += (16 - T.r) * dt * 0.8; T.phi += (0.42 - T.phi) * dt; T.ty += (1.8 - T.ty) * dt; }
   }
@@ -2336,7 +2476,66 @@ function updateCamera(dt) {
   c.lookAt(0, cam.ty, 0);
   const off = cur === 'menu' ? -0.2 : 0; cam.off = (cam.off || 0) + (off - (cam.off || 0)) * Math.min(1, dt * 4);
   if (Math.abs(cam.off) > 0.001) c.setViewOffset(innerWidth, innerHeight, cam.off * innerWidth, 0, innerWidth, innerHeight); else if (c.view) c.clearViewOffset();
-  S.focus = c.position.distanceTo(new THREE.Vector3(0, cam.ty, 0));
+  updateFocus(dt);
+}
+
+
+// ---------------- tap to focus (Q), like the iPhone camera ----------------
+// Q focuses the lens on whatever is under the mouse and locks it there; the focus follows that
+// spot even if it moves (a block) or the camera moves. Double-tap Q to go back to auto focus.
+const FOC = { lock: null, from: 9, to: 9, k: 1, hunt: 0, lastQ: 0, el: null, hideT: 0 };
+function focusSquare(x, y, auto) {
+  if (!FOC.el) {
+    const d = document.createElement('div'); d.id = 'afbox';
+    d.innerHTML = '<i></i><i></i><i></i><i></i><span></span>';
+    document.body.appendChild(d); FOC.el = d;
+  }
+  const d = FOC.el;
+  d.style.left = x + 'px'; d.style.top = y + 'px';
+  d.querySelector('span').textContent = auto ? 'AUTO FOCUS' : '';
+  d.classList.toggle('auto', !!auto);
+  d.classList.remove('go', 'dim'); void d.offsetWidth; d.classList.add('go');
+  clearTimeout(FOC.hideT); FOC.hideT = setTimeout(() => d.classList.add('dim'), auto ? 900 : 1600);
+}
+function focusTargets() {
+  const out = [];
+  S.scene.traverseVisible(o => { if (o.isMesh && o.material && !Array.isArray(o.material) && o.material.blending !== THREE.AdditiveBlending && o.geometry && o.geometry.boundingSphere !== null && !(o.geometry.parameters && o.geometry.parameters.radius > 300)) out.push(o); });
+  return out;
+}
+function tapFocus() {
+  const now = performance.now(), dbl = now - FOC.lastQ < 330; FOC.lastQ = now;
+  if (dbl) { FOC.lock = null; startRack(autoFocusDist()); focusSquare(innerWidth / 2, innerHeight / 2, true); return; }
+  ray.setFromCamera(G.mouse, S.camera);
+  const hit = ray.intersectObjects(focusTargets(), false)[0];
+  const x = G.mx ?? innerWidth / 2, y = G.my ?? innerHeight / 2;
+  if (hit) FOC.lock = { obj: hit.object, local: hit.object.worldToLocal(hit.point.clone()) };
+  else { const p = ray.ray.at(400, new THREE.Vector3()); FOC.lock = { obj: null, local: p }; }
+  startRack(lockDist());
+  focusSquare(x, y, false);
+}
+const _fv = new THREE.Vector3();
+function lockDist() {
+  const L = FOC.lock; if (!L) return autoFocusDist();
+  if (L.obj && !L.obj.parent) { FOC.lock = null; return autoFocusDist(); } // the thing we focused on is gone
+  _fv.copy(L.local); if (L.obj) L.obj.localToWorld(_fv);
+  _fv.applyMatrix4(S.camera.matrixWorldInverse);
+  return Math.max(0.5, -_fv.z);
+}
+function autoFocusDist() { _fv.set(0, cam.ty, 0).applyMatrix4(S.camera.matrixWorldInverse); return Math.max(0.5, -_fv.z); }
+// the lens racks to the new distance with a quick little hunt past it and back, like a phone camera
+function startRack(d) { FOC.from = S.focus; FOC.to = d; FOC.k = 0; }
+function updateFocus(dt) {
+  S.camera.updateMatrixWorld();
+  // a locked focus opens the lens up a bit so the sharp spot really stands out
+  S.dof = (S.dof || 0) + ((FOC.lock ? 1 : 0) - (S.dof || 0)) * Math.min(1, dt * 3);
+  const target = FOC.lock ? lockDist() : autoFocusDist();
+  if (FOC.k < 1) {
+    FOC.k = Math.min(1, FOC.k + dt / 0.42);
+    const k = FOC.k, e = 1 - Math.pow(1 - k, 3);
+    const hunt = Math.sin(k * Math.PI * 2.2) * (1 - k) * 0.18 * (FOC.to - FOC.from);
+    FOC.to = target;
+    S.focus = FOC.from + (FOC.to - FOC.from) * e + hunt;
+  } else S.focus = target;
 }
 
 // ---------------- online ----------------
