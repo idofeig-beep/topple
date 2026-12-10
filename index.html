@@ -177,11 +177,11 @@ input[type=range]{width:100%;accent-color:var(--acc)}
       <div>
         <h3>Controls (PC)</h3>
         <div class="keys">
-          <kbd>Hold left click</kbd><span>Grab a block. Every mouse movement pushes or pulls it.</span>
+          <kbd>Hold left click</kbd><span>Grab a block and drag along it. For a block pointing at you, drag down to pull it toward you and up to push it away.</span>
           <kbd>Release</kbd><span>Let go. The block stays where you left it.</span>
-          <kbd>Right drag</kbd><span>Walk around the table and look up or down.</span>
+          <kbd>Right drag</kbd><span>Walk around the table, from high above down to table level.</span>
           <kbd>A / D</kbd><span>Circle the tower.</span>
-          <kbd>W / S</kbd><span>Look higher or lower on the tower.</span>
+          <kbd>W / S</kbd><span>Move your view up or down the tower (also Q / E, or Shift + scroll).</span>
           <kbd>Scroll</kbd><span>Lean in or back.</span>
           <kbd>Left click</kbd><span>Set the block down on top.</span>
           <kbd>Esc</kbd><span>Pause.</span>
@@ -219,7 +219,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <div class="top"><div class="chip" id="chipA"><span class="dot"></span><span id="nameA">You</span></div><span class="lvl" id="lvl">18 levels</span><div class="chip" id="chipB"><span class="dot"></span><span id="nameB">Bot</span></div></div>
   <div id="status"></div>
   <button class="icon" id="pausebtn" aria-label="Pause"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
-  <div id="hint"><span><b>Hold left click</b> on a block and move the mouse</span><span class="sep"></span><span><b>Right drag</b> look around</span><span class="sep"></span><span><b>Scroll</b> zoom</span></div>
+  <div id="hint"><span><b>Hold left click</b> on a block, drag along it to pull or push</span><span class="sep"></span><span><b>Right drag</b> look around</span><span class="sep"></span><span><b>W / S</b> up and down</span><span class="sep"></span><span><b>Scroll</b> zoom</span></div>
 </div>
 <svg id="strain" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="5"/><circle id="strainArc" cx="32" cy="32" r="24" fill="none" stroke="#e6c79a" stroke-width="5" stroke-linecap="round" stroke-dasharray="150.8" stroke-dashoffset="150.8" transform="rotate(-90 32 32)"/></svg>
 <div id="banner"></div>
@@ -1601,7 +1601,7 @@ function poseHand(h, b, sign, closed, dt) {
 // ---------------- input ----------------
 const ray = new THREE.Raycaster();
 const cv = $('gl');
-addEventListener('pointermove', e => { G.mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); G.mx = e.clientX; G.my = e.clientY; if (G.rmb) { cam.T.theta -= e.movementX * 0.006; cam.T.phi = clamp(cam.T.phi + e.movementY * 0.004, 0.02, 1.25); } });
+addEventListener('pointermove', e => { G.mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); G.mx = e.clientX; G.my = e.clientY; if (G.rmb) { cam.T.theta -= e.movementX * 0.006; cam.T.phi = clamp(cam.T.phi + e.movementY * 0.004, -0.75, 1.35); } });
 cv.addEventListener('pointerdown', e => {
   audioInit();
   if (e.button === 2) { G.rmb = true; try { cv.setPointerCapture(e.pointerId); } catch (_) { } return; }
@@ -1614,7 +1614,7 @@ cv.addEventListener('pointerdown', e => {
 });
 addEventListener('pointerup', e => { if (e.button === 2) G.rmb = false; if (e.button === 0) { G.lmb = false; if (G.grab) endGrab(); } });
 cv.addEventListener('contextmenu', e => e.preventDefault());
-cv.addEventListener('wheel', e => { cam.T.r = clamp(cam.T.r + e.deltaY * 0.006, 4.5, 18); e.preventDefault(); }, { passive: false });
+cv.addEventListener('wheel', e => { if (e.shiftKey) cam.T.ty += e.deltaY * 0.004; else cam.T.r = clamp(cam.T.r + e.deltaY * 0.006, 2.8, 20); e.preventDefault(); }, { passive: false });
 const keys = {};
 addEventListener('keydown', e => {
   keys[e.code] = true;
@@ -1630,11 +1630,25 @@ function rayPlane(y) { ray.setFromCamera(G.mouse, S.camera); const p = new THREE
 function startGrab(b) {
   const hit = rayHit([b.mesh]); if (!hit) return;
   const t = b.body.translation();
-  G.grab = { b, y: t.y, start: rayPlane(t.y) || hit.point.clone(), pos: new THREE.Vector3(t.x, t.y, t.z), sign: 1 };
+  G.grab = { b, y: t.y, m0: { x: G.mx, y: G.my }, pos: new THREE.Vector3(t.x, t.y, t.z), sign: 1, stuckT: 0 };
+  G.grab.map = axisMapping(b);
   play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.35, rate: 1.3 });
   $('strain').style.opacity = 1;
 }
-function endGrab() { G.P.setGrab(null); G.grab = null; $('strain').style.opacity = 0; }
+// whichever way the mouse moves, only its part along the block's long axis counts.
+// Blocks pointing at you: drag down (toward you) to pull, up to push.
+function axisMapping(b) {
+  const ax = axisOf(b.level) === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  const p = b.mesh.position.clone();
+  const toS = v => { const q = v.clone().project(S.camera); return new THREE.Vector2((q.x + 1) / 2 * innerWidth, (1 - q.y) / 2 * innerHeight); };
+  const s0 = toS(p), sA = toS(p.clone().add(ax)), sU = toS(p.clone().add(new THREE.Vector3(0, 1, 0)));
+  const A = sA.clone().sub(s0), U = s0.distanceTo(sU) || 1;
+  if (A.length() > U * 0.45) return { ax, dir: A.clone().normalize(), ppu: A.length() };
+  // nearly end-on: screen-down means toward the camera
+  const toCam = S.camera.position.clone().sub(p); const sign = toCam.dot(ax) >= 0 ? 1 : -1;
+  return { ax: ax.multiplyScalar(sign), dir: new THREE.Vector2(0, 1), ppu: U * 0.9 };
+}
+function endGrab() { G.P.setGrab(null); G.grab = null; $('strain').style.opacity = 0; if (G.mode === 'play' && G.phase === 'turn' && isMyTurn()) $('status').textContent = ''; }
 
 // ---------------- turns ----------------
 function isMyTurn() { const p = G.players[G.turn]; return p && p.kind === 'human'; }
@@ -1821,16 +1835,19 @@ function updatePlay(dt) {
     if (hit) G.hover = hit.object.userData.b;
   }
   if (G.grab) {
-    const g = G.grab, hit = rayPlane(g.y);
-    if (hit) {
-      const tgt = g.pos.clone().add(hit.sub(g.start));
-      const cur = g.b.body.translation();
-      const d = new THREE.Vector3(tgt.x - cur.x, 0, tgt.z - cur.z); if (d.length() > 1.1) d.setLength(1.1);
-      P.setGrab(g.b, { x: cur.x + d.x, y: g.y, z: cur.z + d.z }, { fmax: 16 });
-      const ax = axisOf(g.b.level) === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
-      const along = d.dot(ax);
-      if (Math.abs(along) > 0.02) g.sign = Math.sign(along);
-    }
+    const g = G.grab, M = g.map;
+    const dm = new THREE.Vector2(G.mx - g.m0.x, G.my - g.m0.y);
+    const amount = dm.dot(M.dir) / Math.max(30, M.ppu); // world units along the block
+    const tgt = g.pos.clone().addScaledVector(M.ax, amount);
+    const cur = g.b.body.translation();
+    const d = new THREE.Vector3(tgt.x - cur.x, 0, tgt.z - cur.z); if (d.length() > 0.6) d.setLength(0.6);
+    P.setGrab(g.b, { x: cur.x + d.x, y: g.y, z: cur.z + d.z }, { fmax: 16, k: 70 });
+    const along = d.dot(M.ax.clone().normalize());
+    if (Math.abs(along) > 0.02) g.sign = Math.sign(d.dot(axisOf(g.b.level) === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1)));
+    // tell the player when a block carries weight
+    const f = P.grab ? P.grab.force || 0 : 0, v = g.b.body.linvel();
+    if (f > 0.9 && Math.hypot(v.x, v.z) < 0.05) g.stuckT += dt; else g.stuckT = Math.max(0, g.stuckT - dt * 2);
+    $('status').textContent = g.stuckT > 0.7 ? 'This block is carrying weight. Let go and try another.' : '';
   }
   // visuals: highlight, hands, strain ring
   const active = G.grab ? G.grab.b : (G.bot && p.kind === 'bot' && G.bot.choice && G.bot.state !== 'think' ? G.bot.choice : (G.remote.finger && p.kind === 'remote' ? P.blocks[G.remote.finger.id] : null));
@@ -1917,9 +1934,9 @@ function updateCamera(dt) {
   else {
     if (keys.KeyA || keys.ArrowLeft) T.theta += dt * 1.2;
     if (keys.KeyD || keys.ArrowRight) T.theta -= dt * 1.2;
-    if (keys.KeyW || keys.ArrowUp) T.ty += dt * 2.2;
-    if (keys.KeyS || keys.ArrowDown) T.ty -= dt * 2.2;
-    T.ty = clamp(T.ty, 0.4, (G.P ? towerTop() : 5) + 0.8);
+    if (keys.KeyW || keys.ArrowUp || keys.KeyE) T.ty += dt * 2.4;
+    if (keys.KeyS || keys.ArrowDown || keys.KeyQ) T.ty -= dt * 2.4;
+    T.ty = clamp(T.ty, 0.05, (G.P ? towerTop() : 5) + 1.5);
     if (G.phase === 'collapse') { T.r += (16 - T.r) * dt * 0.8; T.phi += (0.42 - T.phi) * dt; T.ty += (1.8 - T.ty) * dt; }
   }
   const k = Math.min(1, dt * 7);
@@ -1927,7 +1944,7 @@ function updateCamera(dt) {
   let dth = T.theta - cam.theta; dth = Math.atan2(Math.sin(dth), Math.cos(dth));
   cam.theta += dth * k; cam.phi += (T.phi - cam.phi) * k; cam.r += (T.r - cam.r) * k; cam.ty += (T.ty - cam.ty) * k;
   const c = S.camera, cp = Math.cos(cam.phi);
-  c.position.set(Math.sin(cam.theta) * cp * cam.r, cam.ty + Math.sin(cam.phi) * cam.r, Math.cos(cam.theta) * cp * cam.r);
+  c.position.set(Math.sin(cam.theta) * cp * cam.r, Math.max(0.22, cam.ty + Math.sin(cam.phi) * cam.r), Math.cos(cam.theta) * cp * cam.r);
   if (cam.shake > 0) { c.position.x += (Math.random() - 0.5) * cam.shake * 0.2; c.position.y += (Math.random() - 0.5) * cam.shake * 0.2; cam.shake = Math.max(0, cam.shake - dt * 0.5); }
   c.lookAt(0, cam.ty, 0);
   const off = cur === 'menu' ? -0.2 : 0; cam.off = (cam.off || 0) + (off - (cam.off || 0)) * Math.min(1, dt * 4);
