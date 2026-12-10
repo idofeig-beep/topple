@@ -293,7 +293,7 @@ function createPhysics(R, { seed = 1 } = {}) {
         const hy = hs[k] / 2;
         const hl = (DIM.L / 2) * (1 + (r() - 0.5) * 0.006), hw = (DIM.W / 2) * (1 + (r() - 0.5) * 0.012);
         const b = makeBlock(l, k, hl, hy, hw, base + hy);
-        b.tone = ((k === 1 ? 1 : 0) + Math.floor(l / 2)) % 2;
+        b.tone = ((k === 1 ? 1 : 0) + Math.floor(l / 2)) % 2; b.off = slotOff(k);
       }
       base += Math.max(...hs) + 0.0005;
     }
@@ -324,34 +324,48 @@ function createPhysics(R, { seed = 1 } = {}) {
     return m;
   };
   P.topLevel = () => { let t = 0; for (const b of P.blocks) if (!b.out) t = Math.max(t, b.level); return t; };
+  // blocks on a level can sit anywhere across it, as long as they don't overlap
+  const REACH = slotOff(2) + 0.12, MIN_GAP = DIM.W + 0.008;
+  const offsIn = lvl => P.blocks.filter(b => !b.out && b.level === lvl && b !== P.placing).map(b => b.off ?? slotOff(b.slot));
+  P.findOff = (lvl, want) => {
+    const os = offsIn(lvl);
+    const cands = [Math.max(-REACH, Math.min(REACH, want)), -REACH, REACH, ...os.flatMap(o => [o - MIN_GAP, o + MIN_GAP])];
+    let best = null, bd = 1e9;
+    for (const c of cands) {
+      if (Math.abs(c) > REACH + 1e-6 || os.some(o => Math.abs(c - o) < MIN_GAP - 1e-6)) continue;
+      const d = Math.abs(c - want); if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+  };
+  P.levelFull = lvl => P.findOff(lvl, 0) === null;
   P.isLocked = b => {
-    const t = P.topLevel(), m = P.levelMap();
-    const full = (m.get(t) || []).length === 3;
-    return b.level >= (full ? t : t - 1);
+    const t = P.topLevel();
+    return b.level >= (P.levelFull(t) ? t : t - 1);
   };
   P.freeSlots = () => {
-    const t = P.topLevel(), m = P.levelMap(), here = m.get(t) || [];
-    if (here.length === 3) return { level: t + 1, slots: [0, 1, 2] };
-    const used = new Set(here.map(b => b.slot));
-    return { level: t, slots: [0, 1, 2].filter(s => !used.has(s)) };
+    const t = P.topLevel(), level = P.levelFull(t) ? t + 1 : t;
+    const slots = [0, 1, 2].filter(s => { const o = P.findOff(level, slotOff(s)); return o !== null && Math.abs(o - slotOff(s)) < 0.01; });
+    return { level, slots };
   };
-  P.slotPose = (level, slot, hy) => {
-    // resting height: top of the highest block in the level below
-    let top = 0;
-    for (const b of P.blocks) if (!b.out && b.level === level - 1 && b !== P.placing) top = Math.max(top, b.body.translation().y + b.hy);
-    if (level === 0) top = 0;
-    // tower centre from the two levels below (each block's position minus its slot offset)
-    const ax = axisOf(level), o = slotOff(slot);
+  P.centerAt = level => {
+    // tower centre from the two levels below (each block's position minus its offset)
     let cx = 0, cz = 0, n = 0;
     for (const b of P.blocks) {
       if (b.out || b === P.placing || (b.level !== level - 1 && b.level !== level - 2)) continue;
-      const t = b.body.translation(), bo = slotOff(b.slot);
+      const t = b.body.translation(), bo = b.off ?? slotOff(b.slot);
       if (axisOf(b.level) === 'x') { cx += t.x; cz += t.z - bo; } else { cx += t.x - bo; cz += t.z; }
       n++;
     }
-    if (n) { cx /= n; cz /= n; }
-    return { x: (ax === 'x' ? 0 : o) + cx, y: top + hy + 0.004, z: (ax === 'x' ? o : 0) + cz, ax };
+    return n ? { x: cx / n, z: cz / n } : { x: 0, z: 0 };
   };
+  P.placePose = (level, off, along, hy) => {
+    let top = 0;
+    for (const b of P.blocks) if (!b.out && b.level === level - 1 && b !== P.placing) top = Math.max(top, b.body.translation().y + b.hy);
+    if (level === 0) top = 0;
+    const ax = axisOf(level), c = P.centerAt(level);
+    return { x: c.x + (ax === 'x' ? along : off), y: top + hy + 0.004, z: c.z + (ax === 'x' ? off : along), ax };
+  };
+  P.slotPose = (level, slot, hy) => P.placePose(level, slotOff(slot), 0, hy);
 
   // grabbing: a force-limited spring pulls the block toward the finger target
   P.setGrab = (b, target, opts = {}) => {
@@ -431,15 +445,16 @@ function createPhysics(R, { seed = 1 } = {}) {
     for (const o of P.blocks) if (o !== b && !o.out && Math.abs(o.level - b.level) <= 1) { const p = o.body.translation(); cx += p.x; cz += p.z; n++; }
     if (n) { cx /= n; cz /= n; }
     const d = ax === 'x' ? Math.abs(t.x - cx) : Math.abs(t.z - cz);
-    return d > DIM.L * 0.84 || t.y < (b.restY ?? b.home.y) - DIM.H * 0.8;
+    const across = ax === 'x' ? Math.abs(t.z - cz) : Math.abs(t.x - cx); // slid out sideways
+    return d > DIM.L * 0.84 || across > DIM.L / 2 + b.hw - 0.14 || t.y < (b.restY ?? b.home.y) - DIM.H * 0.8;
   };
 
   // put a removed block onto the top of the tower (exact pose; the game animates toward it first)
-  P.place = (b, level, slot) => {
+  P.place = (b, level, off, along = 0) => {
     P.placing = b;
-    const pose = P.slotPose(level, slot, b.hy);
+    const pose = P.placePose(level, off, along, b.hy);
     P.placing = null;
-    b.level = level; b.slot = slot; b.out = false;
+    b.level = level; b.off = off; b.slot = Math.max(0, Math.min(2, Math.round(off / (DIM.W + DIM.GAP)) + 1)); b.out = false;
     b.restY = pose.y;
     const q = pose.ax === 'z' ? { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 } : { x: 0, y: 0, z: 0, w: 1 };
     b.body.setBodyType(R.RigidBodyType.Dynamic, true);
@@ -451,12 +466,12 @@ function createPhysics(R, { seed = 1 } = {}) {
 
   P.snapshot = () => P.blocks.map(b => {
     const t = b.body.translation(), q = b.body.rotation();
-    return [b.level, b.slot, b.out ? 1 : 0, +t.x.toFixed(5), +t.y.toFixed(5), +t.z.toFixed(5), +q.x.toFixed(6), +q.y.toFixed(6), +q.z.toFixed(6), +q.w.toFixed(6), b.restY ?? 0];
+    return [b.level, b.off ?? slotOff(b.slot), b.out ? 1 : 0, +t.x.toFixed(5), +t.y.toFixed(5), +t.z.toFixed(5), +q.x.toFixed(6), +q.y.toFixed(6), +q.z.toFixed(6), +q.w.toFixed(6), b.restY ?? 0];
   });
   P.restore = snap => {
     snap.forEach((s, i) => {
       const b = P.blocks[i]; if (!b) return;
-      b.level = s[0]; b.slot = s[1]; b.out = !!s[2]; b.restY = s[10] || undefined;
+      b.level = s[0]; b.off = s[1]; b.slot = Math.max(0, Math.min(2, Math.round(s[1] / (DIM.W + DIM.GAP)) + 1)); b.out = !!s[2]; b.restY = s[10] || undefined;
       b.body.setBodyType(R.RigidBodyType.Dynamic, true);
       b.body.setTranslation({ x: s[3], y: s[4], z: s[5] }, true);
       b.body.setRotation({ x: s[6], y: s[7], z: s[8], w: s[9] }, true);
@@ -474,7 +489,7 @@ function createPhysics(R, { seed = 1 } = {}) {
 
 // ---------- audio.js ----------
 // ===================== audio (recorded CC0 samples) =====================
-const AUDIO = { ctx: null, buf: {}, master: null, sfx: null, amb: null, vol: 0.8, ambNodes: [], scrape: null, lastHit: 0, voices: 0, ready: false };
+const AUDIO = { muted: {}, clockOn: (() => { try { return localStorage.getItem('topple.clock') !== '0'; } catch (e) { return true; } })(), ctx: null, buf: {}, master: null, sfx: null, amb: null, vol: 0.8, ambNodes: [], scrape: null, lastHit: 0, voices: 0, ready: false };
 
 function b64ToBuf(b64) { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; }
 
@@ -484,7 +499,9 @@ async function audioInit() {
   const ctx = AUDIO.ctx = new C();
   AUDIO.master = ctx.createGain(); AUDIO.master.gain.value = AUDIO.vol; AUDIO.master.connect(ctx.destination);
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4; comp.connect(AUDIO.master);
-  AUDIO.sfx = ctx.createGain(); AUDIO.sfx.connect(comp);
+  AUDIO.sfx = ctx.createGain(); AUDIO.sfx.gain.value = 0.8;
+  const soft = ctx.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 4200; soft.Q.value = 0.5;
+  AUDIO.sfx.connect(soft); soft.connect(comp);
   AUDIO.amb = ctx.createGain(); AUDIO.amb.gain.value = 0.9; AUDIO.amb.connect(AUDIO.master);
   // a short convolution "room" for wood clicks, built from decaying noise
   const len = ctx.sampleRate * 0.35, ir = ctx.createBuffer(2, len, ctx.sampleRate);
@@ -494,13 +511,14 @@ async function audioInit() {
   const names = Object.keys(window.SND || {});
   await Promise.all(names.map(async n => { try { AUDIO.buf[n] = await ctx.decodeAudioData(b64ToBuf(window.SND[n])); } catch (e) { } }));
   AUDIO.ready = true;
+  setClockTick(AUDIO.clockOn !== false);
   if (AUDIO.pendingAmb) { setAmbience(AUDIO.pendingAmb); AUDIO.pendingAmb = null; }
 }
 function setVolume(v) { AUDIO.vol = v; if (AUDIO.master) AUDIO.master.gain.setTargetAtTime(v, AUDIO.ctx.currentTime, 0.05); }
 
 function play(name, { vol = 1, rate = 1, pan = 0, verb = true, when = 0 } = {}) {
   const ctx = AUDIO.ctx, b = AUDIO.buf[name]; if (!ctx || !b || AUDIO.vol <= 0) return null;
-  if (AUDIO.voices > 18) return null;
+  if (AUDIO.voices > 24) return null;
   const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
   const g = ctx.createGain(); g.gain.value = vol;
   const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
@@ -514,16 +532,16 @@ const pick = (base, n) => base + (1 + Math.floor(Math.random() * n));
 // wood-on-wood click, scaled by impact force
 function clack(force, pan = 0, onTable = false) {
   const now = performance.now();
-  if (now - AUDIO.lastHit < 18) return;
+  if (now - AUDIO.lastHit < 12) return;
   AUDIO.lastHit = now;
-  const v = Math.min(1, Math.pow(force / 120, 0.6));
+  const v = Math.min(0.8, Math.pow(force / 140, 0.7));
   if (v < 0.04) return;
   if (onTable && force > 60) play(pick('thud', 6), { vol: v * 0.9, rate: 0.95 + Math.random() * 0.15, pan });
-  else play(pick('click', 8), { vol: v * 0.85, rate: 0.9 + Math.random() * 0.25, pan });
+  else play(pick('click', 8), { vol: v * 0.6, rate: 0.85 + Math.random() * 0.2, pan });
 }
-function collapseSfx() {
-  play(pick('crack', 2), { vol: 0.5, rate: 1.1 });
-  play(pick('fall', 2), { vol: 0.9, rate: 0.9, when: 0.05 });
+function collapseSfx(size = 1) {
+  play(pick('crack', 2), { vol: 0.5 * size, rate: 1.1 });
+  play(pick('fall', 2), { vol: 0.9 * size, rate: 0.9, when: 0.05 });
   for (let i = 0; i < 6; i++) play(pick('click', 8), { vol: 0.4 + Math.random() * 0.4, rate: 0.85 + Math.random() * 0.3, pan: Math.random() * 1.6 - 0.8, when: 0.05 + Math.random() * 0.5 });
   for (let i = 0; i < 4; i++) play(pick('thud', 6), { vol: 0.35 + Math.random() * 0.4, rate: 0.9 + Math.random() * 0.25, pan: Math.random() * 1.6 - 0.8, when: 0.3 + Math.random() * 0.9 });
 }
@@ -569,15 +587,35 @@ function setAmbience(list) {
     const b = AUDIO.buf[name]; if (!b) continue;
     if (name === 'amb_waves') {
       // waves come and go: one-shots at random intervals
-      const one = () => play('amb_waves', { vol: vol * (0.6 + Math.random() * 0.5), rate: 0.85 + Math.random() * 0.2, pan: Math.random() * 0.8 - 0.4, verb: false });
+      const one = () => !AUDIO.muted.amb_waves && play('amb_waves', { vol: vol * (0.6 + Math.random() * 0.5), rate: 0.85 + Math.random() * 0.2, pan: Math.random() * 0.8 - 0.4, verb: false });
       one(); AUDIO.waveTimer = setInterval(() => { if (Math.random() < 0.7) one(); }, 3800);
       continue;
     }
     const s = ctx.createBufferSource(); s.buffer = b; s.loop = true;
-    const g = ctx.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(vol, t, 1.2);
+    const g = ctx.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(AUDIO.muted[name] ? 0 : vol, t, 1.2);
     s.connect(g); g.connect(AUDIO.amb); s.start(t, Math.random() * b.duration);
-    AUDIO.ambNodes.push({ s, g });
+    AUDIO.ambNodes.push({ s, g, name, vol });
   }
+}
+
+// the table clock's ticking, separate from the map's ambience so it can be switched off
+function setClockTick(on) {
+  AUDIO.clockOn = on;
+  try { localStorage.setItem('topple.clock', on ? '1' : '0'); } catch (e) { }
+  const ctx = AUDIO.ctx; if (!ctx || !AUDIO.ready || !AUDIO.buf.amb_clock) return;
+  if (!AUDIO.clock) {
+    const s = ctx.createBufferSource(); s.buffer = AUDIO.buf.amb_clock; s.loop = true;
+    const g = ctx.createGain(); g.gain.value = 0; s.connect(g); g.connect(AUDIO.amb); s.start();
+    AUDIO.clock = { s, g };
+  }
+  AUDIO.clock.g.gain.setTargetAtTime(on ? 0.4 : 0, ctx.currentTime, 0.05);
+}
+
+// switch one of the map's sound sources on or off (fire, rain, birds, waves...)
+function setSourceOn(name, on) {
+  AUDIO.muted[name] = !on;
+  const ctx = AUDIO.ctx; if (!ctx) return;
+  for (const n of AUDIO.ambNodes) if (n.name === name) n.g.gain.setTargetAtTime(on ? n.vol : 0, ctx.currentTime, 0.4);
 }
 
 // ---------- world.js ----------
@@ -687,7 +725,7 @@ function blockGeometry(hl, hy, hw, seed) {
 
 // ---------- renderer & post ----------
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, uVig: { value: 0.32 }, uTime: { value: 0 }, uGrain: { value: 0.025 }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 1.06 } },
+  uniforms: { tDiffuse: { value: null }, uVig: { value: 0.2 }, uTime: { value: 0 }, uGrain: { value: 0.018 }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 0.97 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }',
   fragmentShader: `uniform sampler2D tDiffuse; uniform float uVig, uTime, uGrain, uSat; uniform vec3 uTint; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
@@ -726,10 +764,10 @@ function createRenderer(canvas) {
       P.ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, thickness: 1, scale: 1, samples: 12 });
       P.ao.blendIntensity = 0.85;
       c.addPass(P.ao);
-      P.bokeh = new BokehPass(scene, camera, { focus: S.focus, aperture: 0.0016, maxblur: 0.0085 });
+      P.bokeh = new BokehPass(scene, camera, { focus: S.focus, aperture: 0.0009, maxblur: 0.005 });
       c.addPass(P.bokeh);
     }
-    P.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.55, 0.92);
+    P.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.45, 0.95);
     c.addPass(P.bloom);
     P.grade = new ShaderPass(GradeShader);
     c.addPass(P.grade);
@@ -879,7 +917,7 @@ function sunLight(root, dir, color, intensity, span = 14) {
 const MAPS = [
   {
     id: 'office', name: 'Corner Office', blurb: 'Daylight, city view, a ticking clock', sky: ['#7fb2e6', '#d9e6ef', '#9aa7b0'],
-    ambience: [['amb_room', 0.55], ['amb_clock', 0.32]],
+    ambience: [['amb_room', 0.55]],
     build(S, root) {
       const env = envFrom(S, es => {
         es.add(skyDome('#6fa3db', '#e9eef2', '#8a8f94'));
@@ -940,9 +978,9 @@ const MAPS = [
       lamp.add(mesh(new THREE.CylinderGeometry(0.15, 0.15, 6, 12), lampM, -2.2, 8.6, 0, { rz: -1.0 }));
       const shade = mesh(new THREE.ConeGeometry(1.8, 2.6, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x1d1f22, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide }), 0.6, 10.6, 0, { rz: 0.9 });
       const deskBulb = M.glow('#ffe2b0', 6); lamp.add(shade, mesh(new THREE.SphereGeometry(0.55, 16, 12), deskBulb, 0.2, 10.2, 0, { cast: false }));
-      const pl = new THREE.PointLight('#ffd8a0', 60, 26, 2); pl.position.set(0.2, 9.6, 0); lamp.add(pl);
+      const pl = new THREE.PointLight('#ffd8a0', 45, 90, 1.1); pl.position.set(0.2, 9.6, 0); lamp.add(pl);
       lamp.position.set(10.5, 0, -6.5); lamp.rotation.y = 2.4; lamp.scale.setScalar(0.85); root.add(lamp);
-      clickLamp(S, lamp, [[pl, 60]], [[deskBulb, 6]], true, 'Desk lamp');
+      clickLamp(S, lamp, [[pl, 45]], [[deskBulb, 6]], true, 'Desk lamp');
       // mug, notebook, pen
       mug(root, -8.5, 4.5, '#f2efe8');
       root.add(mesh(box(5.4, 0.3, 7, 0.1), M.std('#2d4a6b', { roughness: 0.6 }), -8, 0.15, -4.5, { ry: 0.25 }));
@@ -1019,13 +1057,13 @@ const MAPS = [
       const fire = new THREE.PointLight('#ff8f45', 900, 140, 1.7); fire.position.set(-48, -8, 0); fire.castShadow = true;
       fire.shadow.mapSize.set(1024, 1024); fire.shadow.bias = -0.002; root.add(fire);
       // warm key light over the table (hanging lamp)
-      const lampL = new THREE.SpotLight('#ffc98a', 900, 80, 0.55, 0.6, 1.6); lampL.position.set(0, 34, 2); lampL.target.position.set(0, 0, 0); lampL.castShadow = true;
+      const lampL = new THREE.SpotLight('#ffc98a', 520, 140, 0.95, 0.95, 1.15); lampL.position.set(0, 34, 2); lampL.target.position.set(0, 0, 0); lampL.castShadow = true;
       lampL.shadow.mapSize.set(2048, 2048); lampL.shadow.bias = -0.0004; lampL.shadow.normalBias = 0.02; root.add(lampL, lampL.target);
       root.add(mesh(new THREE.CylinderGeometry(0.1, 0.1, 30, 6), M.std('#111'), 0, 51, 2, { cast: false }));
       const hang = new THREE.Group(), hangBulb = M.glow('#ffd39a', 8);
       hang.add(mesh(new THREE.ConeGeometry(5, 4, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0x2a1c12, roughness: 0.6, side: THREE.DoubleSide }), 0, 36, 2, { cast: false }));
       hang.add(mesh(new THREE.SphereGeometry(1.2, 16, 12), hangBulb, 0, 34.6, 2, { cast: false }));
-      root.add(hang); clickLamp(S, hang, [[lampL, 900]], [[hangBulb, 8]], true, 'Hanging lamp');
+      root.add(hang); clickLamp(S, hang, [[lampL, 520]], [[hangBulb, 8]], true, 'Hanging lamp');
       // floor planks + walls of logs
       root.add(mesh(new THREE.PlaneGeometry(160, 160), new THREE.MeshStandardMaterial({ map: plankTex('#6b4a30', '#4a3020', 8, { rep: [3, 3] }), roughness: 0.75 }), 0, -15, 0, { rx: -Math.PI / 2, cast: false }));
       const logM = new THREE.MeshStandardMaterial({ map: plankTex('#7a5438', '#5a3b26', 3, { rep: [4, 1] }), roughness: 0.8 });
@@ -1047,36 +1085,44 @@ const MAPS = [
       rainG.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       const rain = new THREE.LineSegments(rainG, new THREE.LineBasicMaterial({ color: 0x8fb0d6, transparent: true, opacity: 0.35 }));
       root.add(rain);
+      const winG = new THREE.Group(); root.add(winG);
+      const curtM = M.std('#6b2a22', { roughness: 0.95 });
+      const curtL = mesh(box(11, 28, 0.6), curtM, -16, 15, -55), curtR = mesh(box(11, 28, 0.6), curtM, 16, 15, -55);
+      winG.add(curtL, curtR, mesh(new THREE.PlaneGeometry(42, 27), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }), 0, 15, -55.2, { cast: false }));
+      const rainS = clickSource(S, winG, 'amb_rain', 'Window');
       // fireplace on the left wall
       const stone = new THREE.MeshStandardMaterial({ map: noiseTex('#7d746b', '#4f4842', 6, 256, { rep: 2 }), roughness: 0.95 });
       root.add(mesh(box(8, 52, 34), stone, -58, 11, 0));
       root.add(mesh(box(10, 20, 38), stone, -54, -5, 0));
       root.add(mesh(box(6, 14, 22), M.std('#0b0806'), -50.5, -7, 0, { cast: false }));
       root.add(mesh(box(12, 2, 40), stone, -53, 6, 0));
-      const flames = [];
+      const flames = [], fireG = new THREE.Group(); root.add(fireG);
       for (let i = 0; i < 7; i++) {
         const f = mesh(new THREE.ConeGeometry(1.4 + hash(i, 1), 5 + hash(i, 2) * 4, 12), new THREE.MeshBasicMaterial({ color: hex(i % 2 ? '#ffb347' : '#ff6a1f').multiplyScalar(3), transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }), -50, -11, -7 + i * 2.3, { cast: false, recv: false });
-        flames.push(f); root.add(f);
+        flames.push(f); fireG.add(f);
       }
-      for (let i = 0; i < 3; i++) root.add(mesh(new THREE.CylinderGeometry(0.9, 0.9, 10, 10), M.std('#3b2415'), -50.5, -13.4 + i * 0.4, -2 + i * 2, { rx: Math.PI / 2, ry: 0.4 * i }));
+      for (let i = 0; i < 3; i++) fireG.add(mesh(new THREE.CylinderGeometry(0.9, 0.9, 10, 10), M.std('#3b2415'), -50.5, -13.4 + i * 0.4, -2 + i * 2, { rx: Math.PI / 2, ry: 0.4 * i }));
+      const fireS = clickSource(S, fireG, 'amb_fire', 'Fireplace');
       // rug, armchair, candles on the table
       root.add(mesh(new THREE.CylinderGeometry(30, 30, 0.3, 48), new THREE.MeshStandardMaterial({ map: noiseTex('#7a2e24', '#4b1712', 8, 256, { rep: 2 }), roughness: 1 }), 0, -14.8, 0, { cast: false }));
       const arm = M.std('#5a2f22', { roughness: 0.9 });
       root.add(mesh(box(16, 8, 14, 2.5), arm, -34, -11, 30), mesh(box(16, 14, 4, 2), arm, -34, -6, 36), mesh(box(3.5, 10, 14, 1.4), arm, -42, -8, 30), mesh(box(3.5, 10, 14, 1.4), arm, -26, -8, 30));
-      const candles = [];
+      const candles = [], candleG = new THREE.Group(); root.add(candleG);
       for (const [x, z, h] of [[-8.5, -4.5, 4], [-10, -2, 2.8], [9, 4.5, 3.4]]) {
-        root.add(mesh(new THREE.CylinderGeometry(0.7, 0.7, h, 20), M.std('#efe6d4', { roughness: 0.5 }), x, h / 2, z));
-        const fl = mesh(new THREE.SphereGeometry(0.28, 10, 8), M.glow('#ffcf7a', 12), x, h + 0.5, z, { cast: false, recv: false }); fl.scale.y = 1.8; root.add(fl); candles.push(fl);
+        candleG.add(mesh(new THREE.CylinderGeometry(0.7, 0.7, h, 20), M.std('#efe6d4', { roughness: 0.5 }), x, h / 2, z));
+        const fl = mesh(new THREE.SphereGeometry(0.28, 10, 8), M.glow('#ffcf7a', 12), x, h + 0.5, z, { cast: false, recv: false }); fl.scale.y = 1.8; candleG.add(fl); candles.push(fl);
         const cl = new THREE.PointLight('#ffb766', 12, 12, 2); cl.position.set(x, h + 0.9, z); root.add(cl); candles.push(cl);
       }
+      const candleS = clickSource(S, candleG, null, 'Candles');
       table(root, { top: '#5c3b24', top2: '#3d2616', legs: '#2c1d12', kind: 'wood' });
       chair(root, -21, '#5a3a24', -1, '#7a2e24'); chair(root, 21, '#5a3a24', 1, '#7a2e24');
       return {
         update(t) {
-          fire.intensity = 800 + Math.sin(t * 11) * 90 + Math.sin(t * 23.7) * 70 + Math.sin(t * 5.3) * 60;
-          flames.forEach((f, i) => { f.scale.set(1, 0.8 + 0.35 * Math.sin(t * (8 + i) + i * 2), 1); f.position.y = -11 + 0.3 * Math.sin(t * 6 + i); });
-          rain.position.y = -((t * 22) % 2.2);
-          candles.forEach((c, i) => { if (c.isPointLight) c.intensity = 11 + Math.sin(t * 14 + i) * 2; });
+          fire.intensity = fireS.k * (800 + Math.sin(t * 11) * 90 + Math.sin(t * 23.7) * 70 + Math.sin(t * 5.3) * 60);
+          flames.forEach((f, i) => { f.visible = fireS.k > 0.05; f.material.opacity = 0.85 * fireS.k; f.scale.set(1, 0.8 + 0.35 * Math.sin(t * (8 + i) + i * 2), 1); f.position.y = -11 + 0.3 * Math.sin(t * 6 + i); });
+          rain.position.y = -((t * 22) % 2.2); rain.material.opacity = 0.35 * rainS.k;
+          const shut = 1 - rainS.k; curtL.position.x = -16 + shut * 5.5; curtR.position.x = 16 - shut * 5.5; curtL.scale.x = curtR.scale.x = 1 + shut * 0.95;
+          candles.forEach((c, i) => { if (c.isPointLight) c.intensity = candleS.k * (11 + Math.sin(t * 14 + i) * 2); else c.visible = candleS.k > 0.3; });
         },
       };
     },
@@ -1112,7 +1158,7 @@ const MAPS = [
         root.add(wire);
       }
       const stringLights = [];
-      for (const [x, z] of [[-17, -15], [17, -15], [17, 15], [-17, 15]]) { const l = new THREE.PointLight('#ffcf8a', 260, 60, 1.8); l.position.set(x, 24, z); root.add(l); stringLights.push([l, 260]); }
+      for (const [x, z] of [[-17, -15], [17, -15], [17, 15], [-17, 15]]) { const l = new THREE.PointLight('#ffcf8a', 110, 120, 1.15); l.position.set(x, 24, z); root.add(l); stringLights.push([l, 110]); }
       clickLamp(S, stringG, stringLights, [[bulbM, 7]], true, 'String lights');
       const key = new THREE.SpotLight('#ffd7a6', 500, 70, 0.5, 0.7, 1.5); key.position.set(4, 30, 10); key.target.position.set(0, 1, 0); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; root.add(key, key.target);
       // roof deck
@@ -1122,22 +1168,26 @@ const MAPS = [
       // glass railing glints
       const glass = new THREE.MeshPhysicalMaterial({ color: 0x8899aa, transparent: true, opacity: 0.12, roughness: 0.05, metalness: 0, depthWrite: false });
       root.add(mesh(box(120, 10, 0.3), glass, 0, -2, -60, { cast: false }));
-      // skyline
+      // skyline (click it to quiet the city)
+      const skyG = new THREE.Group(); root.add(skyG);
       for (let i = 0; i < 90; i++) {
         const a = hash(i, 1) * Math.PI * 2, r = 160 + hash(i, 2) * 260;
         const w = 16 + hash(i, 3) * 30, h = 40 + hash(i, 4) * (r > 300 ? 260 : 150);
         const t = windowsTex('#ffcf8a', '#0b0d18', 6, 18, 0.35 + hash(i, 5) * 0.2, i); t.repeat.set(1, h / 90);
         const mat = new THREE.MeshStandardMaterial({ color: 0x0b0d16, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 1.4, roughness: 0.6 });
-        root.add(mesh(box(w, h, w), mat, Math.cos(a) * r, h / 2 - 140, Math.sin(a) * r, { cast: false, recv: false, ry: a }));
+        skyG.add(mesh(box(w, h, w), mat, Math.cos(a) * r, h / 2 - 140, Math.sin(a) * r, { cast: false, recv: false, ry: a }));
         if (hash(i, 6) > 0.8) { const red = M.glow('#ff3b3b', 6); BLINK.push([red, hash(i, 9) * 3]); root.add(mesh(new THREE.SphereGeometry(1.4, 8, 6), red, Math.cos(a) * r, h - 140 + 2, Math.sin(a) * r, { cast: false, recv: false })); }
       }
-      // planters
+      clickSource(S, skyG, 'amb_city', 'City');
+      // planters (the crickets live here)
+      const planterG = new THREE.Group(); root.add(planterG);
       const pot = M.std('#2a2a2e', { roughness: 0.6 });
       const leaf = new THREE.MeshStandardMaterial({ map: noiseTex('#3f6a34', '#22401d', 9, 128, { rep: 2 }), roughness: 0.9 });
       for (const [x, z] of [[-45, -45], [45, -45], [-45, 45], [45, 45], [0, -52]]) {
-        root.add(mesh(box(12, 8, 12, 0.6), pot, x, -11, z));
-        for (let k = 0; k < 7; k++) root.add(mesh(new THREE.SphereGeometry(3 + hash(k, x) * 2, 12, 10), leaf, x + (hash(k, z) - 0.5) * 8, -4 + hash(k, 2) * 5, z + (hash(z, k) - 0.5) * 8));
+        planterG.add(mesh(box(12, 8, 12, 0.6), pot, x, -11, z));
+        for (let k = 0; k < 7; k++) planterG.add(mesh(new THREE.SphereGeometry(3 + hash(k, x) * 2, 12, 10), leaf, x + (hash(k, z) - 0.5) * 8, -4 + hash(k, 2) * 5, z + (hash(z, k) - 0.5) * 8));
       }
+      clickSource(S, planterG, 'amb_crickets', 'Crickets');
       mug(root, -9, 3.5, '#1f2a3a');
       table(root, { top: '#3b3c42', legs: '#16171a', kind: 'metal' });
       chair(root, -21, '#2a2b30', -1, '#3b4a63'); chair(root, 21, '#2a2b30', 1, '#3b4a63');
@@ -1169,11 +1219,11 @@ const MAPS = [
       // ocean (animated)
       const oceanMat = new THREE.ShaderMaterial({
         fog: true,
-        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 }, cDeep: { value: hex('#1c3b6b') }, cShallow: { value: hex('#3d7fa0') }, cSun: { value: hex('#ffc98c') } }]),
-        vertexShader: `uniform float uTime; varying vec3 vW; varying float vH;
+        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 }, uAmp: { value: 1 }, cDeep: { value: hex('#1c3b6b') }, cShallow: { value: hex('#3d7fa0') }, cSun: { value: hex('#ffc98c') } }]),
+        vertexShader: `uniform float uTime, uAmp; varying vec3 vW; varying float vH;
           #include <fog_pars_vertex>
           void main(){ vec3 p = position; float h = sin(p.x*.03 + uTime*.8)*1.2 + sin(p.y*.05 - uTime*1.1)*0.8 + sin((p.x+p.y)*.11 + uTime*1.7)*.35;
-            p.z += h; vH = h; vec4 wp = modelMatrix * vec4(p,1.); vW = wp.xyz; vec4 mvPosition = viewMatrix * wp; gl_Position = projectionMatrix * mvPosition;
+            h *= uAmp; p.z += h; vH = h; vec4 wp = modelMatrix * vec4(p,1.); vW = wp.xyz; vec4 mvPosition = viewMatrix * wp; gl_Position = projectionMatrix * mvPosition;
             #include <fog_vertex>
           }`,
         fragmentShader: `uniform vec3 cDeep, cShallow, cSun; uniform float uTime; varying vec3 vW; varying float vH;
@@ -1189,6 +1239,7 @@ const MAPS = [
       });
       const ocean = mesh(new THREE.PlaneGeometry(1600, 700, 160, 60), oceanMat, 0, -21, -480, { rx: -Math.PI / 2, cast: false, recv: false });
       root.add(ocean);
+      const seaS = clickSource(S, ocean, 'amb_waves', 'Sea');
       // foam line
       const foam = mesh(new THREE.PlaneGeometry(1600, 6), new THREE.MeshBasicMaterial({ color: 0xfff2e6, transparent: true, opacity: 0.55, depthWrite: false }), 0, -19.6, -132, { rx: -Math.PI / 2, cast: false, recv: false });
       root.add(foam);
@@ -1218,8 +1269,8 @@ const MAPS = [
       chair(root, -21, '#efe7d8', -1, '#3e8fa3'); chair(root, 21, '#efe7d8', 1, '#3e8fa3');
       return {
         update(t) {
-          oceanMat.uniforms.uTime.value = t;
-          foam.material.opacity = 0.35 + 0.25 * Math.sin(t * 0.9);
+          oceanMat.uniforms.uTime.value = t; oceanMat.uniforms.uAmp.value = 0.25 + 0.75 * seaS.k;
+          foam.material.opacity = (0.35 + 0.25 * Math.sin(t * 0.9)) * seaS.k;
           foam.position.z = -132 + Math.sin(t * 0.45) * 6;
           torches.forEach((o, i) => { if (o.isPointLight) o.intensity = 70 + Math.sin(t * 13 + i) * 12; else o.scale.y = 0.85 + 0.25 * Math.sin(t * 10 + i); });
         },
@@ -1280,14 +1331,16 @@ function buildMap(S, id) {
   }
   if (S.scene.environment) S.scene.environment.dispose();
   const root = new THREE.Group(); S.mapRoot = root; S.scene.add(root);
-  SWAY = []; BLINK = []; S.clickables = []; S.lamps = [];
+  SWAY = []; BLINK = []; S.clickables = []; S.lamps = []; AUDIO.muted = {};
   const api = def.build(S, root) || {};
   const ex = EXTRAS[def.id] ? EXTRAS[def.id](S, root) : null;
+  const clk = tableClock(S, root, ...(CLOCK_SPOT[def.id] || [7, -6]));
   let lastT = null;
   S.mapUpdate = t => {
     const dt = lastT == null ? 0 : Math.min(0.1, t - lastT); lastT = t;
     if (api.update) api.update(t);
     if (ex) ex(t, dt);
+    clk();
     for (const [g, a, ph] of SWAY) { g.rotation.z = Math.sin(t * 0.7 + ph) * a; g.rotation.x = Math.sin(t * 0.53 + ph * 1.7) * a * 0.6; }
     for (const [m, ph] of BLINK) m.emissiveIntensity = ((t + ph) % 2.2) < 0.25 ? 8 : 0.15;
     for (const L of S.lamps) L.tick(dt);
@@ -1341,9 +1394,9 @@ function floorLamp(S, root, x, z, shadeCol, on = false, h = 30) {
   const shadeM = new THREE.MeshStandardMaterial({ color: new THREE.Color(shadeCol), roughness: 0.9, side: THREE.DoubleSide, emissive: new THREE.Color(shadeCol), emissiveIntensity: 0 });
   g.add(mesh(new THREE.CylinderGeometry(3.6, 5, 6, 32, 1, true), shadeM, 0, h + 1.5, 0, { cast: false }));
   const bulb = M.glow('#ffd9a0', 6); g.add(mesh(new THREE.SphereGeometry(0.9, 14, 10), bulb, 0, h + 0.5, 0, { cast: false }));
-  const l = new THREE.PointLight('#ffc98a', 0, 90, 1.6); l.position.set(0, h + 0.5, 0); g.add(l);
+  const l = new THREE.PointLight('#ffc98a', 0, 160, 1.1); l.position.set(0, h + 0.5, 0); g.add(l);
   g.position.set(x, -15, z); root.add(g);
-  return clickLamp(S, g, [[l, 520]], [[bulb, 7], [shadeM, 0.9]], on, 'Floor lamp');
+  return clickLamp(S, g, [[l, 230]], [[bulb, 7], [shadeM, 0.9]], on, 'Floor lamp');
 }
 function tableLantern(S, root, x, z, on = false, col = '#ffc274') {
   const g = new THREE.Group(), frame = M.std('#2a2420', { metalness: 0.6, roughness: 0.4 });
@@ -1354,9 +1407,9 @@ function tableLantern(S, root, x, z, on = false, col = '#ffc274') {
   const glass = new THREE.MeshStandardMaterial({ color: 0x332211, emissive: new THREE.Color(col), emissiveIntensity: 0, transparent: true, opacity: 0.75, roughness: 0.2 });
   g.add(mesh(box(1.8, 3, 1.8), glass, 0, 1.9, 0, { cast: false }));
   const flame = M.glow('#ffd28a', 8); const fl = mesh(new THREE.SphereGeometry(0.28, 10, 8), flame, 0, 1.8, 0, { cast: false }); fl.scale.y = 1.8; g.add(fl);
-  const l = new THREE.PointLight(col, 0, 26, 1.8); l.position.set(0, 2.2, 0); g.add(l);
+  const l = new THREE.PointLight(col, 0, 80, 1.1); l.position.set(0, 2.6, 0); g.add(l);
   g.position.set(x, 0, z); root.add(g);
-  const L = clickLamp(S, g, [[l, 55]], [[flame, 10], [glass, 1.4]], on, 'Lantern');
+  const L = clickLamp(S, g, [[l, 22]], [[flame, 10], [glass, 1.1]], on, 'Lantern');
   const t0 = Math.random() * 10;
   const base = L.tick; L.tick = dt => { base(dt); l.intensity *= 0.9 + 0.1 * Math.sin(performance.now() / 90 + t0); };
   return L;
@@ -1416,7 +1469,20 @@ const EXTRAS = {
     });
     const cl = clouds(root, 8, 40, -380, '#ffffff', 0.55, 4);
     floorLamp(S, root, 26, -36, '#efe6d2', false);
-    return (t, dt) => { clock(); st(t, dt); dust(t, dt); cl(t, dt); code.offset.y = -((t * 0.04) % 1); };
+    // pedestal fan: it's what hums; click it off
+    const fan = new THREE.Group(), white = M.std('#e9e9e6', { roughness: 0.4 }), grey = M.std('#9aa0a6', { metalness: 0.6, roughness: 0.3 });
+    fan.add(mesh(new THREE.CylinderGeometry(3.4, 3.8, 0.8, 32), white, 0, 0.4, 0), mesh(new THREE.CylinderGeometry(0.35, 0.35, 22, 10), grey, 0, 11, 0));
+    const head = new THREE.Group(); head.position.set(0, 23, 0); fan.add(head);
+    head.add(mesh(new THREE.SphereGeometry(1.6, 16, 12), white, 0, 0, -0.8));
+    head.add(mesh(new THREE.TorusGeometry(5, 0.12, 8, 48), grey, 0, 0, 1.2));
+    for (let i = 0; i < 12; i++) head.add(mesh(new THREE.CylinderGeometry(0.05, 0.05, 10, 4), grey, 0, 0, 1.2, { rz: i / 12 * Math.PI }));
+    const blades = new THREE.Group(); blades.position.z = 0.6; head.add(blades);
+    for (let i = 0; i < 3; i++) { const bl = mesh(new THREE.CircleGeometry(2.2, 20), new THREE.MeshStandardMaterial({ color: 0x8fb8d8, transparent: true, opacity: 0.75, side: THREE.DoubleSide }), 0, 2.4, 0, { cast: false }); bl.scale.set(0.6, 1, 1); const arm = new THREE.Group(); arm.rotation.z = i / 3 * Math.PI * 2; arm.add(bl); blades.add(arm); }
+    fan.position.set(-26, -15, -36); fan.rotation.y = 0.5; root.add(fan);
+    const fanS = clickSource(S, fan, 'amb_room', 'Fan');
+    let spin = 0;
+    return (t, dt) => {
+      spin += dt * 18 * fanS.k; blades.rotation.z = spin; head.rotation.y = Math.sin(t * 0.4) * 0.6 * fanS.k; clock(); st(t, dt); dust(t, dt); cl(t, dt); code.offset.y = -((t * 0.04) % 1); };
   },
   garden(S, root) {
     const pollen = specks(root, 160, [-50, 50, -12, 25, -50, 50], '#fff3c2', 0.45, 0.7, (p, i, t, dt, sd, reset, b) => {
@@ -1439,6 +1505,14 @@ const EXTRAS = {
     for (const s of [-1, 1]) root.add(mesh(box(1.2, 8, 9, 0.3), M.std('#2b2a28', { metalness: 0.6 }), -34 + s * 12 * Math.cos(0.6), -11, 34 - s * 12 * Math.sin(0.6), { ry: 0.6 }));
     const can = M.std('#5d8a7a', { metalness: 0.6, roughness: 0.4 });
     root.add(mesh(new THREE.CylinderGeometry(2.2, 2.4, 5, 24), can, 20, -12.4, 26), mesh(new THREE.CylinderGeometry(0.3, 0.5, 6, 8), can, 23, -11, 26, { rz: -0.9 }));
+    // birdhouse on a pole: the birdsong comes from here
+    const bh = new THREE.Group(), bw = M.std('#a0683e', { roughness: 0.8 }), roof = M.std('#4a5b3a', { roughness: 0.8 });
+    bh.add(mesh(new THREE.CylinderGeometry(0.5, 0.6, 26, 10), M.std('#5b4330'), 0, -2, 0));
+    bh.add(mesh(box(5, 5, 5, 0.3), bw, 0, 13.5, 0));
+    bh.add(mesh(new THREE.ConeGeometry(4.6, 3, 4), roof, 0, 17.5, 0, { ry: Math.PI / 4 }));
+    bh.add(mesh(new THREE.CircleGeometry(0.9, 20), M.std('#1a120c'), 0, 14, 2.55, { cast: false }));
+    bh.position.set(-24, -15, -34); root.add(bh);
+    clickSource(S, bh, 'amb_garden', 'Birdhouse');
     return (t, dt) => { pollen(t, dt); petals(t, dt); wm.position.y = -1.55 + Math.sin(t * 2) * 0.03; water.clearcoatRoughness = 0.05 + 0.05 * Math.sin(t * 3); };
   },
   cabin(S, root) {
@@ -1461,9 +1535,9 @@ const EXTRAS = {
       g.add(mesh(new THREE.CylinderGeometry(0.2, 0.2, 3, 8), brass, 1.4, 0.8, 0, { rz: Math.PI / 2 }));
       const shade = new THREE.MeshStandardMaterial({ color: 0xe8d8b8, emissive: 0xffb866, emissiveIntensity: 0, roughness: 0.9, side: THREE.DoubleSide });
       g.add(mesh(new THREE.CylinderGeometry(1.1, 1.6, 2.4, 20, 1, true), shade, 2.8, 2.2, 0, { cast: false }));
-      const l = new THREE.PointLight('#ffbf77', 0, 60, 1.7); l.position.set(3, 2, 0); g.add(l);
+      const l = new THREE.PointLight('#ffbf77', 0, 120, 1.1); l.position.set(3, 2, 0); g.add(l);
       g.position.set(59.5, 10, z); g.rotation.y = Math.PI; root.add(g);
-      clickLamp(S, g, [[l, 260]], [[shade, 1.6]], false, 'Wall lamp');
+      clickLamp(S, g, [[l, 110]], [[shade, 1.6]], false, 'Wall lamp');
     }
     const clock = wallClock(root, 30, 22, 61.5, Math.PI, '#efe3c8');
     return (t, dt) => { embers(t, dt); st(t, dt); clock(); };
@@ -1485,9 +1559,9 @@ const EXTRAS = {
     heat.add(mesh(new THREE.CylinderGeometry(3, 3.4, 1, 24), steel, 0, 0.5, 0), mesh(new THREE.CylinderGeometry(0.6, 0.6, 32, 12), steel, 0, 16, 0), mesh(new THREE.ConeGeometry(7, 3, 24, 1, true), new THREE.MeshStandardMaterial({ color: 0x8c9096, metalness: 0.85, roughness: 0.3, side: THREE.DoubleSide }), 0, 33.5, 0));
     const coil = new THREE.MeshStandardMaterial({ color: 0x331100, emissive: 0xff5a1a, emissiveIntensity: 0 });
     heat.add(mesh(new THREE.CylinderGeometry(1.4, 1.4, 6, 20), coil, 0, 29, 0, { cast: false }));
-    const hl = new THREE.PointLight('#ff7a3a', 0, 70, 1.6); hl.position.set(0, 28, 0); heat.add(hl);
+    const hl = new THREE.PointLight('#ff7a3a', 0, 130, 1.1); hl.position.set(0, 28, 0); heat.add(hl);
     heat.position.set(-26, -15, 30); root.add(heat);
-    clickLamp(S, heat, [[hl, 380]], [[coil, 3]], false, 'Patio heater');
+    clickLamp(S, heat, [[hl, 170]], [[coil, 3]], false, 'Patio heater');
     return (t, dt) => {
       flies(t, dt).opacity = 0.6 + 0.4 * Math.sin(t * 3);
       const k = (t * 0.02) % 1; planeG.position.set(-700 + k * 1400, 230, -520 + k * 300);
@@ -1505,6 +1579,44 @@ const EXTRAS = {
     return (t, dt) => { boat(t, dt); boat2(t, dt); cl(t, dt); sparkle(t, dt).opacity = 0.5 + 0.4 * Math.sin(t * 6); sand(t, dt); };
   },
 };
+
+// a small alarm clock on every table; click it to stop or start the ticking
+const CLOCK_SPOT = { office: [7.5, -7, -0.5], garden: [-7.5, -6, 0.5], cabin: [-8.5, -2, 0.7], rooftop: [-7.5, -6, 0.4], beach: [7.5, -6.5, -0.4] };
+function tableClock(S, root, x, z, ry = 0) {
+  const g = new THREE.Group();
+  const body = new THREE.MeshPhysicalMaterial({ color: 0xb23a2c, roughness: 0.35, metalness: 0.3, clearcoat: 0.8 });
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xd8d8d8, metalness: 0.95, roughness: 0.18 });
+  const r = 1.55, y = 2.15;
+  g.add(mesh(new THREE.CylinderGeometry(r, r, 1.1, 48), body, 0, y, 0, { rx: Math.PI / 2 }));
+  g.add(mesh(new THREE.TorusGeometry(r, 0.13, 12, 48), chrome, 0, y, 0.56));
+  g.add(mesh(new THREE.CircleGeometry(r - 0.08, 48), M.std('#f6f1e4', { roughness: 0.5 }), 0, y, 0.57, { cast: false }));
+  for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2; g.add(mesh(box(0.08, i % 3 ? 0.18 : 0.34, 0.02), M.std('#222'), Math.sin(a) * 1.22, y + Math.cos(a) * 1.22, 0.585, { rz: -a, cast: false })); }
+  for (const s of [-1, 1]) {
+    g.add(mesh(new THREE.SphereGeometry(0.62, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), chrome, s * 0.95, y + 1.4, 0, { rz: -s * 0.55 }));
+    g.add(mesh(new THREE.CylinderGeometry(0.09, 0.12, 1.1, 8), chrome, s * 0.95, 0.5, 0.15, { rz: s * 0.45 }));
+  }
+  g.add(mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.9, 8), chrome, 0, y + 1.85, 0, { rz: Math.PI / 2 }));
+  const hand = (len, w, col) => { const h = new THREE.Group(); h.add(mesh(box(w, len, 0.03), M.std(col), 0, len / 2 - 0.15, 0, { cast: false })); h.position.set(0, y, 0.6); g.add(h); return h; };
+  const hr = hand(0.75, 0.12, '#1a1a1a'), mn = hand(1.1, 0.08, '#1a1a1a'), sc = hand(1.2, 0.035, '#c8392b');
+  g.position.set(x, 0, z); g.rotation.y = ry; g.scale.setScalar(0.78); root.add(g);
+  const C = { name: 'Clock', on: AUDIO.clockOn !== false, toggle() { C.on = !C.on; setClockTick(C.on); return C.on; }, tick() { } };
+  g.traverse(o => { if (o.isMesh) o.userData.lamp = C; });
+  S.clickables.push(g);
+  setClockTick(C.on);
+  return () => {
+    const d = new Date(); const s = d.getSeconds(), m = d.getMinutes() + s / 60, h = (d.getHours() % 12) + m / 60;
+    sc.rotation.z = -s / 60 * Math.PI * 2; mn.rotation.z = -m / 60 * Math.PI * 2; hr.rotation.z = -h / 12 * Math.PI * 2;
+    g.position.y = C.on && (d.getMilliseconds() < 40) ? 0.01 : 0; // a tiny tick shake
+  };
+}
+
+// any object that makes one of the map's sounds (or light) and can be switched off by clicking it
+function clickSource(S, group, sound, name) {
+  const C = { name, on: true, k: 1, toggle() { C.on = !C.on; if (sound) setSourceOn(sound, C.on); return C.on; }, tick(dt) { C.k += ((C.on ? 1 : 0) - C.k) * Math.min(1, dt * 4); } };
+  group.traverse(o => { if (o.isMesh) o.userData.lamp = C; });
+  S.clickables.push(group); S.lamps.push(C);
+  return C;
+}
 
 // ---------- net.js ----------
 // ===================== online play (PeerJS, peer to peer) =====================
@@ -1877,21 +1989,26 @@ function startGrab(b) {
   const t = b.body.translation();
   G.grab = { b, y: t.y, m0: { x: G.mx, y: G.my }, pos: new THREE.Vector3(t.x, t.y, t.z), sign: 1, stuckT: 0 };
   G.grab.map = axisMapping(b);
-  play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.35, rate: 1.3 });
+  play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.1, rate: 1.1 });
   $('strain').style.opacity = 1;
 }
 // whichever way the mouse moves, only its part along the block's long axis counts.
 // Blocks pointing at you: drag down (toward you) to pull, up to push.
+// mouse movement maps onto the table plane in two directions: along the block and across it.
+// A direction that points at the camera uses up/down on screen (down = toward you).
 function axisMapping(b) {
   const ax = axisOf(b.level) === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  const lat = axisOf(b.level) === 'x' ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
   const p = b.mesh.position.clone();
   const toS = v => { const q = v.clone().project(S.camera); return new THREE.Vector2((q.x + 1) / 2 * innerWidth, (1 - q.y) / 2 * innerHeight); };
-  const s0 = toS(p), sA = toS(p.clone().add(ax)), sU = toS(p.clone().add(new THREE.Vector3(0, 1, 0)));
-  const A = sA.clone().sub(s0), U = s0.distanceTo(sU) || 1;
-  if (A.length() > U * 0.45) return { ax, dir: A.clone().normalize(), ppu: A.length() };
-  // nearly end-on: screen-down means toward the camera
-  const toCam = S.camera.position.clone().sub(p); const sign = toCam.dot(ax) >= 0 ? 1 : -1;
-  return { ax: ax.multiplyScalar(sign), dir: new THREE.Vector2(0, 1), ppu: U * 0.9 };
+  const s0 = toS(p), U = s0.distanceTo(toS(p.clone().add(new THREE.Vector3(0, 1, 0)))) || 1;
+  const toCam = S.camera.position.clone().sub(p);
+  const screenOf = w => {
+    const v = toS(p.clone().add(w)).sub(s0);
+    if (v.length() > U * 0.45) return v;
+    return new THREE.Vector2(0, (toCam.dot(w) >= 0 ? 1 : -1) * U * 0.9); // end-on: down = toward you
+  };
+  return { ax, lat, sA: screenOf(ax), sL: screenOf(lat) };
 }
 function endGrab() { ghost.visible = false; rail.visible = false; G.P.setGrab(null); G.grab = null; $('strain').style.opacity = 0; if (G.mode === 'play' && G.phase === 'turn' && isMyTurn()) $('status').textContent = ''; }
 
@@ -1941,14 +2058,14 @@ function beginLift(b) {
   const t = b.body.translation(), q = b.body.rotation();
   b.body.setBodyType(R.RigidBodyType.KinematicPositionBased, true);
   b.col.setCollisionGroups(0); // the hand carries it clear of the tower
-  G.lift = { b, free, from: new THREE.Vector3(t.x, t.y, t.z), q0: new THREE.Quaternion(q.x, q.y, q.z, q.w), t: 0, slot: free.slots.includes(1) ? 1 : free.slots[0], pos: new THREE.Vector3(t.x, t.y, t.z), quat: new THREE.Quaternion(q.x, q.y, q.z, q.w) };
+  G.lift = { b, free, from: new THREE.Vector3(t.x, t.y, t.z), q0: new THREE.Quaternion(q.x, q.y, q.z, q.w), t: 0, off: G.P.findOff(free.level, 0) ?? 0, along: 0, pos: new THREE.Vector3(t.x, t.y, t.z), quat: new THREE.Quaternion(q.x, q.y, q.z, q.w) };
   G.phase = 'lift'; G.phaseT = 0;
-  play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.5, rate: 0.9 });
+  play('tick' + (1 + (Math.random() * 2 | 0)), { vol: 0.1, rate: 0.85 });
   if (isMyTurn()) { G.hintShown++; store.set('hinted', G.hintShown); }
-  $('status').textContent = isMyTurn() ? 'Click to set it on top' : '';
+  $('status').textContent = isMyTurn() ? 'Move it anywhere on top, then click to set it down' : '';
 }
-function slotWorld(level, slot, b) {
-  const pose = G.P.slotPose(level, slot, b.hy);
+function slotWorld(level, off, b, along = 0) {
+  const pose = G.P.placePose(level, off, along, b.hy);
   const q = pose.ax === 'z' ? new THREE.Quaternion(0, Math.SQRT1_2, 0, Math.SQRT1_2) : new THREE.Quaternion();
   return { p: new THREE.Vector3(pose.x, pose.y, pose.z), q };
 }
@@ -1957,7 +2074,7 @@ function updateLift(dt) {
   L.t += dt;
   const b = L.b;
   G.P.placing = b;
-  const tgt = slotWorld(L.free.level, L.slot, b);
+  const tgt = slotWorld(L.free.level, L.off, b, L.along);
   G.P.placing = null;
   const hover = tgt.p.clone(); hover.y += 1.3;
   if (G.phase === 'lift') {
@@ -1976,16 +2093,22 @@ function updateLift(dt) {
     // choose a free slot: humans by pointing, bots after a moment
     const p = G.players[G.turn];
     if (p.kind === 'human') {
+      // free placement: anywhere on top that doesn't overlap another block (gently snaps to the classic spots)
       const hit = rayPlane(hover.y);
       if (hit) {
-        let best = L.slot, bd = 1e9;
-        for (const s of L.free.slots) { G.P.placing = b; const w = slotWorld(L.free.level, s, b).p; G.P.placing = null; const d = Math.hypot(w.x - hit.x, w.z - hit.z); if (d < bd) { bd = d; best = s; } }
-        L.slot = best;
+        G.P.placing = b; const c = G.P.centerAt(L.free.level);
+        const xLevel = axisOf(L.free.level) === 'x';
+        let across = xLevel ? hit.z - c.z : hit.x - c.x;
+        const along = xLevel ? hit.x - c.x : hit.z - c.z;
+        for (const s of [0, 1, 2]) if (Math.abs(across - slotOff(s)) < 0.06) across = slotOff(s);
+        const o = G.P.findOff(L.free.level, across); G.P.placing = null;
+        if (o !== null) L.off = o;
+        L.along = Math.max(-0.4, Math.min(0.4, along));
       }
       if (G.phaseT > 15) drop();
     } else if (p.kind === 'bot') {
-      if (!L.botSlot && L.botSlot !== 0) L.botSlot = G.bot.chooseSlot(L.free);
-      if (G.phaseT > 0.5) L.slot = L.botSlot;
+      if (L.botOff == null) { G.P.placing = b; L.botOff = G.P.findOff(L.free.level, slotOff(G.bot.chooseSlot(L.free))) ?? L.off; G.P.placing = null; }
+      if (G.phaseT > 0.5) L.off = L.botOff;
       if (G.phaseT > 1.2) drop();
     }
     L.pos.lerp(hover, Math.min(1, dt * 9)); L.quat.slerp(tgt.q, Math.min(1, dt * 9));
@@ -1997,8 +2120,8 @@ function updateLift(dt) {
     if (k >= 1) {
       ghost.visible = false;
       b.col.setCollisionGroups(0xffffffff);
-      G.P.place(b, L.free.level, L.slot);
-      play('click' + (1 + (Math.random() * 8 | 0)), { vol: 0.6, rate: 1 });
+      G.P.place(b, L.free.level, L.off, L.along);
+      play('click' + (1 + (Math.random() * 8 | 0)), { vol: 0.22, rate: 0.85 });
       G.phase = 'settle'; G.phaseT = 0; G.lift = null;
       return;
     }
@@ -2025,10 +2148,15 @@ function towerFell(loserIdx) {
   if (G.lift) { const b = G.lift.b; b.col.setCollisionGroups(0xffffffff); b.body.setBodyType(R.RigidBodyType.Dynamic, true); G.lift = null; ghost.visible = false; }
   for (const b of G.P.blocks) b.body.wakeUp();
   G.slow = 0.35; cam.shake = 0.35;
-  collapseSfx();
+  setTimeout(bigCollapseCheck, 450);
   $('status').textContent = '';
   if (G.kind === 'online' && G.players[loserIdx].kind === 'human') NET.send({ t: 'fell', loser: loserIdx, turns: G.turns });
   setTimeout(() => showEnd(), 3200);
+}
+function bigCollapseCheck() {
+  let n = 0;
+  for (const b of G.P.blocks) { if (b.out) continue; const t = b.body.translation(); const v = b.body.linvel(); if (t.y < (b.restY ?? b.home.y) - DIM.H * 0.6 || Math.hypot(v.x, v.y, v.z) > 1.2) n++; }
+  if (n >= 6) collapseSfx(Math.min(1, n / 20));
 }
 function showEnd() {
   if (G.endShown) return; G.endShown = true;
@@ -2083,8 +2211,12 @@ function updatePlay(dt) {
   if (G.grab) {
     const g = G.grab, M = g.map;
     const dm = new THREE.Vector2(G.mx - g.m0.x, G.my - g.m0.y);
-    const amount = dm.dot(M.dir) / Math.max(30, M.ppu); // world units along the block
-    const tgt = g.pos.clone().addScaledVector(M.ax, amount);
+    // solve mouse = a * (screen of axis) + l * (screen of across); a and l are table distances
+    const det = M.sA.x * M.sL.y - M.sA.y * M.sL.x;
+    let a, l;
+    if (Math.abs(det) > 1) { a = (dm.x * M.sL.y - dm.y * M.sL.x) / det; l = (M.sA.x * dm.y - M.sA.y * dm.x) / det; }
+    else { a = dm.dot(M.sA) / M.sA.lengthSq(); l = 0; }
+    const tgt = g.pos.clone().addScaledVector(M.ax, a).addScaledVector(M.lat, l);
     const cur = g.b.body.translation();
     const d = new THREE.Vector3(tgt.x - cur.x, 0, tgt.z - cur.z); if (d.length() > 0.6) d.setLength(0.6);
     P.setGrab(g.b, { x: cur.x + d.x, y: g.y, z: cur.z + d.z }, { fmax: 16, k: 240, c: 22 });
@@ -2169,6 +2301,7 @@ function updatePlay(dt) {
 function impacts(dt) {
   const P = G.P;
   for (const b of P.blocks) {
+    if (b.out || b.body.bodyType() !== R.RigidBodyType.Dynamic || (G.lift && G.lift.b === b)) { b.pv = { x: 0, y: 0, z: 0 }; continue; }
     const v = b.body.linvel(), pv = b.pv || v;
     const dv = Math.hypot(v.x - pv.x, v.y - pv.y, v.z - pv.z), sp = Math.hypot(pv.x, pv.y, pv.z);
     if (dv > 0.9 && sp > 0.5) {
@@ -2221,7 +2354,7 @@ function netTick(dt) {
     arr.push(b.id, ...v);
   }
   const f = G.grab ? { id: G.grab.b.id, s: G.grab.sign, c: 1 } : null;
-  NET.send({ t: 's', a: arr, f, ph: G.phase, sl: G.lift ? [G.lift.free.level, G.lift.slot, G.lift.b.id] : null });
+  NET.send({ t: 's', a: arr, f, ph: G.phase, sl: G.lift ? [G.lift.free.level, G.lift.off, G.lift.b.id] : null });
 }
 function applyRemote(dt) {
   const tg = G.remote.tg || {};
@@ -2248,7 +2381,7 @@ NET.onMsg = m => {
     G.P.setRemote(false); G.P.restore(m.snap); G.P.markRest(); G.turns = m.turns; ghost.visible = false;
     setTurn(m.next);
   }
-  else if (m.t === 'fell') { G.turns = m.turns; G.loser = m.loser; G.phase = 'collapse'; G.slow = 0.35; cam.shake = 0.35; collapseSfx(); setTimeout(() => { G.remote.tg = {}; showEnd(); }, 3200); }
+  else if (m.t === 'fell') { G.turns = m.turns; G.loser = m.loser; G.phase = 'collapse'; G.slow = 0.35; cam.shake = 0.35; setTimeout(bigCollapseCheck, 450); setTimeout(() => { G.remote.tg = {}; showEnd(); }, 3200); }
   else if (m.t === 'again') { G.oppAgain = true; $('endNote').textContent = G.oppName + ' wants a rematch.'; if (G.wantAgain && NET.host) hostRematch(); }
   else if (m.t === 'bye') opponentLeft();
 };
