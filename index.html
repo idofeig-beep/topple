@@ -793,7 +793,7 @@ function createRenderer(canvas) {
   S.setQuality = q => { S.quality = q; renderer.shadowMap.enabled = true; S.buildComposer(); if (S.onQuality) S.onQuality(); };
   S.resize = () => S.buildComposer();
   S.render = t => {
-    if (S.passes.bokeh) { const u = S.passes.bokeh.uniforms; u.focus.value = S.focus; u.aperture.value = 0.0009 + 0.0016 * (S.dof || 0); u.maxblur.value = 0.005 + 0.004 * (S.dof || 0); }
+    if (S.passes.bokeh) { const u = S.passes.bokeh.uniforms; u.focus.value = S.focus; u.aperture.value = 0.0009 - 0.0003 * (S.dof || 0); u.maxblur.value = 0.005 - 0.0015 * (S.dof || 0); }
     S.passes.grade.uniforms.uTime.value = t % 100;
     S.composer.render();
   };
@@ -2499,7 +2499,7 @@ function focusSquare(x, y, auto) {
 }
 function focusTargets() {
   const out = [];
-  S.scene.traverseVisible(o => { if (o.isMesh && o.material && !Array.isArray(o.material) && o.material.blending !== THREE.AdditiveBlending && o.geometry && o.geometry.boundingSphere !== null && !(o.geometry.parameters && o.geometry.parameters.radius > 300)) out.push(o); });
+  S.scene.traverseVisible(o => { if (o.isMesh && o.material && !Array.isArray(o.material) && o.material.blending !== THREE.AdditiveBlending && !(o.material.transparent && o.material.opacity < 0.5) && o.material.visible !== false && o.material.colorWrite !== false && o.geometry && o.geometry.boundingSphere !== null && !(o.geometry.parameters && o.geometry.parameters.radius > 300)) out.push(o); });
   return out;
 }
 function tapFocus() {
@@ -2526,7 +2526,7 @@ function autoFocusDist() { _fv.set(0, cam.ty, 0).applyMatrix4(S.camera.matrixWor
 function startRack(d) { FOC.from = S.focus; FOC.to = d; FOC.k = 0; }
 function updateFocus(dt) {
   S.camera.updateMatrixWorld();
-  // a locked focus opens the lens up a bit so the sharp spot really stands out
+  // a locked focus sharpens the picked spot without blurring the rest any more than usual
   S.dof = (S.dof || 0) + ((FOC.lock ? 1 : 0) - (S.dof || 0)) * Math.min(1, dt * 3);
   const target = FOC.lock ? lockDist() : autoFocusDist();
   if (FOC.k < 1) {
